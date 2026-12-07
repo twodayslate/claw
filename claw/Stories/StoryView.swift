@@ -247,15 +247,7 @@ struct StoryView: View {
             diagnosticDetails: (presentedError as? StoryLoadFailure)?.report
         )
         .sheet(item: $commentComposer) { mode in
-            CommentComposerView(
-                mode: mode,
-                storyID: resolvedStoryID,
-                commentsURL: resolvedStoryURL,
-                didSubmit: {
-                    try? await story.load()
-                }
-            )
-            .environmentObject(lobstersSession)
+            makeCommentComposer(mode)
         }
         .confirmationDialog(
             "Delete this comment?",
@@ -301,9 +293,10 @@ struct StoryView: View {
                                     : (comment.user_is_new == true ? Text("New user") : Text("")))
                                 .lineLimit(1)
                         }
-                        if my_story.submitter_user == comment.commenting_user {
+                        if comment.isOriginalPoster(storySubmitter: my_story.submitter_user) {
                             Text("OP", comment: "Badge identifying the user who submitted the story.")
-                                .font(.caption2.weight(.bold))
+                                .font(style: .caption2)
+                                .bold()
                                 .foregroundStyle(Color.blue)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
@@ -313,7 +306,7 @@ struct StoryView: View {
                         }
                         if let date = comment.displayDate {
                             Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                                .font(.caption)
+                                .font(style: .caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -321,8 +314,8 @@ struct StoryView: View {
                     Spacer()
                     commentVoteButton(comment)
                 }
-                .font(.subheadline)
-            }, rowContent: { comment in
+                .font(style: .subheadline)
+            }, rowContent: { comment, composer in
                 VStack(alignment: .leading, spacing: 8.0) {
                     let html = HTMLView(html: comment.comment.trimmingCharacters(in: .whitespacesAndNewlines))
                     HStack {
@@ -334,17 +327,22 @@ struct StoryView: View {
                             .environmentObject(urlToOpen)
                     }
                     if canInteract {
-                        commentActions(comment)
+                        commentActions(comment, composer: composer)
                     }
                 }
             }, highlightedCommentID: focusedCommentID, rootDepth: focused?.depth ?? 0,
-                replyAction: canInteract ? { commentComposer = .reply($0) } : nil)
+                composerContent: canInteract ? { mode in makeCommentComposer(mode) } : nil)
             .padding(.bottom)
         }
     }
 
     private var canVote: Bool {
         storeModel.owned && lobstersSession.isAuthenticated
+    }
+
+    private func makeCommentComposer(_ mode: CommentComposerMode) -> CommentComposerView {
+        CommentComposerView(mode: mode, storyID: resolvedStoryID, commentsURL: resolvedStoryURL,
+            didSubmit: { try? await story.load() })
     }
 
     private var canInteract: Bool {
@@ -381,16 +379,16 @@ struct StoryView: View {
     }
 
     @ViewBuilder
-    private func commentActions(_ comment: Comment) -> some View {
+    private func commentActions(_ comment: Comment, composer: Binding<CommentComposerMode?>) -> some View {
         HStack(spacing: 16) {
             if comment.can_reply == true {
                 Button("Reply") {
-                    commentComposer = .reply(comment)
+                    composer.wrappedValue = .reply(comment)
                 }
             }
             if comment.can_edit == true {
                 Button("Edit") {
-                    commentComposer = .edit(comment)
+                    composer.wrappedValue = .edit(comment)
                 }
             }
             if comment.can_delete == true {

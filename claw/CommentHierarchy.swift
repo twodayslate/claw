@@ -56,10 +56,11 @@ enum CommentThreadLayout {
 public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: View, HeaderContent: View {
     let data: [CommentStructure]
     let header: (Comment) -> HeaderContent
-    let rowContent: (Comment) -> RowContent
+    let rowContent: (Comment, Binding<CommentComposerMode?>) -> RowContent
     var highlightedCommentID: String? = nil
     var rootDepth: Int = 0
-    var replyAction: ((Comment) -> Void)? = nil
+    var composerContent: ((CommentComposerMode) -> CommentComposerView)? = nil
+    @State private var commentComposer: CommentComposerMode?
     @State private var sharedComment: Comment?
     @State private var expansion = CommentExpansionState()
     @State private var maximumIndentLevel = 3
@@ -73,7 +74,7 @@ public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: V
                 CommentThreadRowView(row: row, header: header, rowContent: rowContent,
                     highlighted: row.id == highlightedCommentID,
                     isExpanded: $expansion[expanded: row.id], sharedComment: $sharedComment,
-                    replyAction: replyAction)
+                    commentComposer: $commentComposer, composerContent: composerContent)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -86,6 +87,9 @@ public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: V
         .sheet(item: $sharedComment) { comment in
             ShareSheet(activityItems: [URL(string: comment.short_id_url)!])
         }
+        .sheet(item: $commentComposer) { mode in
+            composerContent?(mode)
+        }
     }
 }
 
@@ -93,13 +97,13 @@ private struct CommentThreadView<RowContent, HeaderContent>: View where RowConte
     let parent: CommentStructure
     let parentDepth: Int
     let header: (Comment) -> HeaderContent
-    let rowContent: (Comment) -> RowContent
-    var replyAction: ((Comment) -> Void)? = nil
+    let rowContent: (Comment, Binding<CommentComposerMode?>) -> RowContent
+    var composerContent: ((CommentComposerMode) -> CommentComposerView)? = nil
 
     var body: some View {
         ScrollView {
             HierarchyList(data: [parent], header: header, rowContent: rowContent,
-                rootDepth: parentDepth, replyAction: replyAction)
+                rootDepth: parentDepth, composerContent: composerContent)
                 .padding(.bottom)
         }
         .navigationTitle("Thread")
@@ -110,11 +114,12 @@ private struct CommentThreadView<RowContent, HeaderContent>: View where RowConte
 private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowContent: View, HeaderContent: View {
     let row: CommentThreadRow
     let header: (Comment) -> HeaderContent
-    let rowContent: (Comment) -> RowContent
+    let rowContent: (Comment, Binding<CommentComposerMode?>) -> RowContent
     let highlighted: Bool
     @Binding var isExpanded: Bool
     @Binding var sharedComment: Comment?
-    var replyAction: ((Comment) -> Void)?
+    @Binding var commentComposer: CommentComposerMode?
+    var composerContent: ((CommentComposerMode) -> CommentComposerView)?
     @Environment(Settings.self) private var settings
 
     var body: some View {
@@ -137,12 +142,12 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
             }
             .padding(.vertical, 2)
             if isExpanded {
-                rowContent(row.comment)
+                rowContent(row.comment, $commentComposer)
                     .padding([.leading, .bottom])
                 if let parent = row.continuation {
                     NavigationLink {
                         CommentThreadView(parent: parent, parentDepth: row.commentDepth,
-                            header: header, rowContent: rowContent, replyAction: replyAction)
+                            header: header, rowContent: rowContent, composerContent: composerContent)
                     } label: {
                         ThreadContinuationLabel(commentCount: parent.descendantCount)
                     }
@@ -166,9 +171,9 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
         }
         .contentShape(Rectangle())
         .contextMenu {
-            if let replyAction, row.comment.can_reply == true {
+            if composerContent != nil, row.comment.can_reply == true {
                 Button {
-                    replyAction(row.comment)
+                    commentComposer = .reply(row.comment)
                 } label: {
                     Label("Reply", systemImage: "arrowshape.turn.up.left")
                 }

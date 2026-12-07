@@ -394,6 +394,40 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Single reply branch depth 4"].waitForExistence(timeout: 5))
     }
 
+    func testCommentContinuationReplyPresentsComposerWithoutNavigatingBack() throws {
+        try requireCommentFixture()
+        let app = commentFixtureApplication()
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        selectTab("Newest", in: app)
+        let story = app.staticTexts["Claw comment depth regression fixture"]
+        XCTAssertTrue(story.waitForExistence(timeout: 10))
+        story.tap()
+        XCTAssertTrue(app.staticTexts["Depth 0 comment"].waitForExistence(timeout: 15))
+
+        let continuation = app.buttons["continue-thread-depth3"]
+        reveal(continuation, in: app)
+        continuation.tap()
+        XCTAssertTrue(app.navigationBars["Thread"].waitForExistence(timeout: 5))
+
+        let contextComment = app.staticTexts["Depth 3 comment"]
+        contextComment.press(forDuration: 1.5)
+        let contextReply = app.buttons["Reply"].firstMatch
+        XCTAssertTrue(contextReply.waitForExistence(timeout: 5))
+        contextReply.tap()
+        XCTAssertTrue(app.navigationBars["Reply to ~test"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.navigationBars["Thread"].waitForExistence(timeout: 5))
+
+        // The inline control uses the same local presenter as the context menu.
+        app.buttons["Reply"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Reply to ~test"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        app.navigationBars["Thread"].buttons.firstMatch.tap()
+        XCTAssertFalse(app.navigationBars["Reply to ~test"].exists,
+                       "Returning to the discussion must not present a deferred composer")
+    }
+
     private func requireCommentFixture() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["RUN_COMMENT_DEPTH_UI_TEST"] == "1",
                           "Seed the disposable local Lobsters instance first.")

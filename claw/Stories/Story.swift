@@ -118,6 +118,7 @@ struct Comment: Codable, Hashable, Identifiable {
     var commenting_user: String
     var user_is_new: Bool? = nil
     var user_is_inactive: Bool? = nil
+    var user_is_submitter: Bool? = nil
     var user_upvoted: Bool? = nil
     var can_edit: Bool? = nil
     var can_delete: Bool? = nil
@@ -126,6 +127,12 @@ struct Comment: Codable, Hashable, Identifiable {
 
     var displayedScore: String {
         score_is_unavailable == true ? "—" : (score_is_hidden == true ? "~" : String(score))
+    }
+
+    func isOriginalPoster(storySubmitter: String) -> Bool {
+        // Merged comments belong to their original story. Only older cached
+        // comments without the server's marker need the page-level fallback.
+        user_is_submitter ?? (commenting_user == storySubmitter)
     }
 
     func usernameColor(isAuthor: Bool) -> Color {

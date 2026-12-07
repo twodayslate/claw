@@ -155,6 +155,7 @@ struct StoryHTMLParser {
                 commenting_user: try usernameLink?.text() ?? "",
                 user_is_new: usernameLink?.hasClass("new_user") == true,
                 user_is_inactive: usernameLink?.hasClass("inactive_user") == true,
+                user_is_submitter: usernameLink?.hasClass("user_is_submitter") == true,
                 user_upvoted: element.hasClass("upvoted"),
                 can_edit: try !element.select("a.comment_editor").isEmpty(),
                 can_delete: try !element.select("a.comment_deletor").isEmpty(),

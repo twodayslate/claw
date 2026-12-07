@@ -105,6 +105,7 @@ TEST_RUNNER_RUN_COMMENT_DEPTH_UI_TEST=1 xcodebuild test \
   -project claw.xcodeproj -scheme claw -configuration Debug \
   -destination 'platform=iOS Simulator,name=<your simulator>' \
   -only-testing:clawUITests/clawUITests/testCommentDepthContinuation \
+  -only-testing:clawUITests/clawUITests/testCommentContinuationReplyPresentsComposerWithoutNavigatingBack \
   -only-testing:clawUITests/clawUITests/testCommentDepthAdaptsToWidth \
   -only-testing:clawUITests/clawUITests/testCommentContinuationSurvivesWidthChange \
   -only-testing:clawUITests/clawUITests/testCommentLinksOpenHiddenReplies \
@@ -136,8 +137,9 @@ opens the separate comment menu with **Share** and **Collapse** actions, plus
 **Reply** when signed in with Claw Pro and the comment accepts replies.
 
 Comment headers show a relative timestamp and an **OP** badge for the story's
-submitter. Blue usernames continue to identify submitters who also marked the
-story as their own work.
+submitter, using each comment's original story when discussions have merged.
+Headers respect Claw's Text Size setting. Blue usernames continue to identify
+submitters who also marked the story as their own work.
 Comment usernames also preserve Lobsters' green new-user styling and muted,
 struck-through inactive-user styling. Author blue takes precedence over the
 new-user color; inactive usernames retain their strike-through in either case.
