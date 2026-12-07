@@ -103,6 +103,10 @@ enum LobstersHTMLParser {
     }
 
     static func username(in byline: Element?) throws -> String? {
+        try usernameLink(in: byline)?.text()
+    }
+
+    static func usernameLink(in byline: Element?) throws -> Element? {
         guard let byline else {
             return nil
         }
@@ -113,7 +117,7 @@ enum LobstersHTMLParser {
             }
             let name = try link.text()
             if !name.isEmpty {
-                return name
+                return link
             }
         }
         return nil

@@ -138,6 +138,9 @@ opens the separate comment menu with **Share** and **Collapse** actions, plus
 Comment headers show a relative timestamp and an **OP** badge for the story's
 submitter. Blue usernames continue to identify submitters who also marked the
 story as their own work.
+Comment usernames also preserve Lobsters' green new-user styling and muted,
+struck-through inactive-user styling. Author blue takes precedence over the
+new-user color; inactive usernames retain their strike-through in either case.
 
 The integration workflow seeds and tests native story/profile navigation and
 the browser override. To run these checks locally, seed a disposable server

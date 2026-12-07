@@ -116,6 +116,8 @@ struct Comment: Codable, Hashable, Identifiable {
     var comment: String
     var parent_comment: String?
     var commenting_user: String
+    var user_is_new: Bool? = nil
+    var user_is_inactive: Bool? = nil
     var user_upvoted: Bool? = nil
     var can_edit: Bool? = nil
     var can_delete: Bool? = nil
@@ -124,6 +126,14 @@ struct Comment: Codable, Hashable, Identifiable {
 
     var displayedScore: String {
         score_is_unavailable == true ? "—" : (score_is_hidden == true ? "~" : String(score))
+    }
+
+    func usernameColor(isAuthor: Bool) -> Color {
+        // Match Lobsters' CSS precedence; inactive users keep their strike-through
+        // even when the author or new-user color takes precedence.
+        if isAuthor { return .blue }
+        if user_is_new == true { return Color("NewUserUsername") }
+        return user_is_inactive == true ? .secondary : .gray
     }
 
     /// The timestamp shown in Lobsters' byline, updated when a comment is edited.

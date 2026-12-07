@@ -127,6 +127,7 @@ struct StoryHTMLParser {
                 throw StoryHTMLParserError.incompatibleComments
             }
             let byline = try element.select(".byline").first()
+            let usernameLink = try LobstersHTMLParser.usernameLink(in: byline)
             let statusText = try commentText.select(".na").text().lowercased()
             let timestampElement = try byline?.select("time").first()
             let date = try timestamp(from: timestampElement)
@@ -151,7 +152,9 @@ struct StoryHTMLParser {
                 url: permalink.absoluteString,
                 comment: try commentText.html(),
                 parent_comment: try parentCommentID(for: element, ownerIDs: ownerIDs),
-                commenting_user: try LobstersHTMLParser.username(in: byline) ?? "",
+                commenting_user: try usernameLink?.text() ?? "",
+                user_is_new: usernameLink?.hasClass("new_user") == true,
+                user_is_inactive: usernameLink?.hasClass("inactive_user") == true,
                 user_upvoted: element.hasClass("upvoted"),
                 can_edit: try !element.select("a.comment_editor").isEmpty(),
                 can_delete: try !element.select("a.comment_deletor").isEmpty(),

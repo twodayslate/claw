@@ -293,7 +293,12 @@ struct StoryView: View {
                     if !comment.commenting_user.isEmpty {
                         SGNavigationLink(destination: UserView(comment.commenting_user), withChevron: false) {
                             Text(comment.commenting_user)
-                                .foregroundColor(my_story.submitter_user == comment.commenting_user && my_story.user_is_author == true ? .blue : .gray)
+                                .foregroundColor(comment.usernameColor(isAuthor:
+                                    my_story.submitter_user == comment.commenting_user && my_story.user_is_author))
+                                .strikethrough(comment.user_is_inactive == true)
+                                .accessibilityValue(comment.user_is_inactive == true
+                                    ? Text("Inactive user")
+                                    : (comment.user_is_new == true ? Text("New user") : Text("")))
                                 .lineLimit(1)
                         }
                         if my_story.submitter_user == comment.commenting_user {

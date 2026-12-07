@@ -375,6 +375,74 @@ class clawTests: XCTestCase {
         XCTAssertEqual(deleted.can_vote, false)
     }
 
+    func testStoryHTMLParserPreservesUsernameStatesFromTheVisibleBylineLink() throws {
+        let users = [
+            ("regular", "", false, false),
+            ("newuser", "new_user", true, false),
+            ("inactive", "inactive_user", false, true),
+            ("both", "new_user inactive_user", true, true)
+        ]
+        let comments = users.map { name, classes, _, _ in
+            """
+            <li class="comments_subtree">
+              <div class="comment" data-shortid="\(name)">
+                <div class="details">
+                  <div class="byline">
+                    <a href="/~\(name)" aria-hidden="true" class="new_user inactive_user"><img alt="avatar"></a>
+                    <a href="/~\(name)" class="\(classes)">\(name)</a>
+                    <a href="/c/\(name)"><time data-at-unix="1785326460"></time></a>
+                  </div>
+                  <div class="comment_text"><p><a href="/~other" class="new_user inactive_user">Quoted user</a></p></div>
+                </div>
+              </div>
+            </li>
+            """
+        }.joined()
+        let html = """
+        <ol class="stories"><li class="story" data-shortid="colors">
+          <span class="link"><a class="u-url" href="http://localhost:3010/about">Username colors</a></span>
+          <div class="byline"><a href="/~submitter">submitter</a></div>
+        </li></ol>
+        <ol class="comments">\(comments)</ol>
+        """
+        let story = try StoryHTMLParser.parse(html, pageURL: URL(string: "http://localhost:3010/s/colors")!)
+
+        XCTAssertEqual(story.comments.count, users.count)
+        for (name, _, isNew, isInactive) in users {
+            let comment = try XCTUnwrap(story.comments.first { $0.commenting_user == name })
+            XCTAssertEqual(comment.user_is_new, isNew, name)
+            XCTAssertEqual(comment.user_is_inactive, isInactive, name)
+        }
+    }
+
+    func testCommentUsernameStatesSurviveCachingAndOlderCommentsStillDecode() throws {
+        var comment = Comment.placeholder
+        comment.user_is_new = true
+        comment.user_is_inactive = true
+        let data = try JSONEncoder().encode(comment)
+        let cached = try JSONDecoder().decode(Comment.self, from: data)
+        XCTAssertEqual(cached.user_is_new, true)
+        XCTAssertEqual(cached.user_is_inactive, true)
+
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        legacy.removeValue(forKey: "user_is_new")
+        legacy.removeValue(forKey: "user_is_inactive")
+        let decoded = try JSONDecoder().decode(Comment.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(decoded.user_is_new)
+        XCTAssertNil(decoded.user_is_inactive)
+        XCTAssertEqual(decoded.usernameColor(isAuthor: false), .gray)
+    }
+
+    func testCommentUsernameColorsKeepLobstersAuthorAndNewUserPrecedence() {
+        var comment = Comment.placeholder
+        comment.user_is_new = true
+        comment.user_is_inactive = true
+        XCTAssertEqual(comment.usernameColor(isAuthor: true), .blue)
+        XCTAssertEqual(comment.usernameColor(isAuthor: false), Color("NewUserUsername"))
+        comment.user_is_new = false
+        XCTAssertEqual(comment.usernameColor(isAuthor: false), .secondary)
+    }
+
     func testStoryHTMLParserRecognizesSelfPost() throws {
         let html = """
         <ol class="stories">
