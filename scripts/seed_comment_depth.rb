@@ -30,4 +30,12 @@ parent = nil
   parent.update_columns(short_id: "leaf#{depth}")
 end
 
+# A single hidden reply exercises singular wording on the continuation control.
+parent = nil
+5.times do |depth|
+  parent = Comment.create!(story: story, user: user, parent_comment: parent,
+    comment: "Single reply branch depth #{depth}")
+  parent.update_columns(short_id: "single#{depth}")
+end
+
 puts "Created #{story.short_id}: #{title}"

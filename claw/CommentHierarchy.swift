@@ -110,6 +110,7 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
     let highlighted: Bool
     @Binding var isExpanded: Bool
     @Binding var sharedComment: Comment?
+    @Environment(Settings.self) private var settings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -137,12 +138,11 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
                         CommentThreadView(parent: parent, parentDepth: row.commentDepth,
                             header: header, rowContent: rowContent)
                     } label: {
-                        Label("Continue thread", systemImage: "arrow.turn.down.right")
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
+                        ThreadContinuationLabel(commentCount: parent.descendantCount)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 12))
+                    .tint(continuationColor)
                     .padding([.leading, .bottom])
                     .accessibilityHint("Opens the replies with less indentation")
                     .accessibilityIdentifier("continue-thread-\(row.id)")
@@ -175,6 +175,40 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
 
     private func toggleExpanded() {
         withAnimation { isExpanded.toggle() }
+    }
+
+    private var continuationColor: Color {
+        let colors = settings.commentColorScheme.colors
+        // The next reply adds a guide at this comment's absolute depth.
+        return colors.isEmpty ? .accentColor : colors[row.commentDepth % colors.count]
+    }
+}
+
+private struct ThreadContinuationLabel: View {
+    let commentCount: Int
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Continue thread")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.primary)
+                Text("^[\(commentCount) more comment](inflect: true)",
+                     comment: "Thread navigation subtitle. The number counts all hidden replies, excluding the visible parent comment.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.forward")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.secondary)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .multilineTextAlignment(.leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
