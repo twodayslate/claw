@@ -132,7 +132,12 @@ page. Long-press a link block and choose **Open in Browser** to use the selected
 browser for that link instead. **Share Link** shares the link's full URL, including
 resolving relative links against the current page.
 Inside comments, link blocks keep their own menu. Long-pressing the comment body
-opens the separate comment menu with **Share** and **Collapse** actions.
+opens the separate comment menu with **Share** and **Collapse** actions, plus
+**Reply** when signed in with Claw Pro and the comment accepts replies.
+
+Comment headers show a relative timestamp and an **OP** badge for the story's
+submitter. Blue usernames continue to identify submitters who also marked the
+story as their own work.
 
 The integration workflow seeds and tests native story/profile navigation and
 the browser override. To run these checks locally, seed a disposable server

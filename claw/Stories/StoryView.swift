@@ -289,16 +289,34 @@ struct StoryView: View {
                                    description: Text("This comment could not be found in the discussion."))
         } else {
             HierarchyList(data: focused.map { [$0.thread] } ?? roots, header: { comment in
-                HStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 8) {
                     if !comment.commenting_user.isEmpty {
                         SGNavigationLink(destination: UserView(comment.commenting_user), withChevron: false) {
                             Text(comment.commenting_user)
-                                .foregroundColor(story.story?.submitter_user == comment.commenting_user && story.story?.user_is_author == true ? .blue : .gray)
+                                .foregroundColor(my_story.submitter_user == comment.commenting_user && my_story.user_is_author == true ? .blue : .gray)
+                                .lineLimit(1)
+                        }
+                        if my_story.submitter_user == comment.commenting_user {
+                            Text("OP", comment: "Badge identifying the user who submitted the story.")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(Color.blue)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                                .fixedSize()
+                                .accessibilityLabel("Original poster")
+                        }
+                        if let date = comment.displayDate {
+                            Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                     Spacer()
                     commentVoteButton(comment)
                 }
+                .font(.subheadline)
             }, rowContent: { comment in
                 VStack(alignment: .leading, spacing: 8.0) {
                     let html = HTMLView(html: comment.comment.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -314,7 +332,9 @@ struct StoryView: View {
                         commentActions(comment)
                     }
                 }
-            }, highlightedCommentID: focusedCommentID, rootDepth: focused?.depth ?? 0).padding(.bottom)
+            }, highlightedCommentID: focusedCommentID, rootDepth: focused?.depth ?? 0,
+                replyAction: canInteract ? { commentComposer = .reply($0) } : nil)
+            .padding(.bottom)
         }
     }
 

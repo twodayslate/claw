@@ -59,6 +59,7 @@ public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: V
     let rowContent: (Comment) -> RowContent
     var highlightedCommentID: String? = nil
     var rootDepth: Int = 0
+    var replyAction: ((Comment) -> Void)? = nil
     @State private var sharedComment: Comment?
     @State private var expansion = CommentExpansionState()
     @State private var maximumIndentLevel = 3
@@ -71,7 +72,8 @@ public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: V
             ForEach(rows) { row in
                 CommentThreadRowView(row: row, header: header, rowContent: rowContent,
                     highlighted: row.id == highlightedCommentID,
-                    isExpanded: $expansion[expanded: row.id], sharedComment: $sharedComment)
+                    isExpanded: $expansion[expanded: row.id], sharedComment: $sharedComment,
+                    replyAction: replyAction)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -92,10 +94,12 @@ private struct CommentThreadView<RowContent, HeaderContent>: View where RowConte
     let parentDepth: Int
     let header: (Comment) -> HeaderContent
     let rowContent: (Comment) -> RowContent
+    var replyAction: ((Comment) -> Void)? = nil
 
     var body: some View {
         ScrollView {
-            HierarchyList(data: [parent], header: header, rowContent: rowContent, rootDepth: parentDepth)
+            HierarchyList(data: [parent], header: header, rowContent: rowContent,
+                rootDepth: parentDepth, replyAction: replyAction)
                 .padding(.bottom)
         }
         .navigationTitle("Thread")
@@ -110,10 +114,14 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
     let highlighted: Bool
     @Binding var isExpanded: Bool
     @Binding var sharedComment: Comment?
+    var replyAction: ((Comment) -> Void)?
     @Environment(Settings.self) private var settings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if row.indentLevel == 0 {
+                Color(uiColor: .secondarySystemBackground).frame(height: 8)
+            }
             if highlighted {
                 Text("Linked comment")
                     .font(.caption)
@@ -125,18 +133,19 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
                 Button(action: toggleExpanded) {
                     Image(systemName: "chevron.down")
                         .rotationEffect(isExpanded ? .zero : .degrees(-90))
+                        .frame(minWidth: 32, minHeight: 44)
                 }
                 .accessibilityLabel(isExpanded ? Text("Collapse comment") : Text("Expand comment"))
                 .accessibilityIdentifier("toggle-comment-\(row.id)")
             }
-            .padding(.vertical)
+            .padding(.vertical, 2)
             if isExpanded {
                 rowContent(row.comment)
                     .padding([.leading, .bottom])
                 if let parent = row.continuation {
                     NavigationLink {
                         CommentThreadView(parent: parent, parentDepth: row.commentDepth,
-                            header: header, rowContent: rowContent)
+                            header: header, rowContent: rowContent, replyAction: replyAction)
                     } label: {
                         ThreadContinuationLabel(commentCount: parent.descendantCount)
                     }
@@ -160,6 +169,13 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
         }
         .contentShape(Rectangle())
         .contextMenu {
+            if let replyAction, row.comment.can_reply == true {
+                Button {
+                    replyAction(row.comment)
+                } label: {
+                    Label("Reply", systemImage: "arrowshape.turn.up.left")
+                }
+            }
             Button {
                 sharedComment = row.comment
             } label: {

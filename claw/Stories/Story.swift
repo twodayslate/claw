@@ -126,6 +126,18 @@ struct Comment: Codable, Hashable, Identifiable {
         score_is_unavailable == true ? "—" : (score_is_hidden == true ? "~" : String(score))
     }
 
+    /// The timestamp shown in Lobsters' byline, updated when a comment is edited.
+    var displayDate: Date? {
+        Self.timestampFormatter.date(from: created_at)
+    }
+
+    private static let timestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
+        return formatter
+    }()
+
     static var placeholder: Comment {
         Comment(short_id: "", short_id_url: "", created_at: "2020-09-17T08:35:19.000-05:00", last_edited_at: "2020-09-17T08:35:19.000-05:00", is_deleted: false, is_moderated: false, score: Int.random(in: 3..<25), flags: 0, url: "", comment: ["Hello World!", "To be, or not to be! That is the question!"].randomElement() ?? "", commenting_user: "user")
     }
