@@ -119,9 +119,6 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if row.indentLevel == 0 {
-                Color(uiColor: .secondarySystemBackground).frame(height: 8)
-            }
             if highlighted {
                 Text("Linked comment")
                     .font(.caption)
