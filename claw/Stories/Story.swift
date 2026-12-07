@@ -116,6 +116,9 @@ struct Comment: Codable, Hashable, Identifiable {
     var comment: String
     var parent_comment: String?
     var commenting_user: String
+    var user_is_new: Bool? = nil
+    var user_is_inactive: Bool? = nil
+    var user_is_submitter: Bool? = nil
     var user_upvoted: Bool? = nil
     var can_edit: Bool? = nil
     var can_delete: Bool? = nil
@@ -125,6 +128,32 @@ struct Comment: Codable, Hashable, Identifiable {
     var displayedScore: String {
         score_is_unavailable == true ? "—" : (score_is_hidden == true ? "~" : String(score))
     }
+
+    func isOriginalPoster(storySubmitter: String) -> Bool {
+        // Merged comments belong to their original story. Only older cached
+        // comments without the server's marker need the page-level fallback.
+        user_is_submitter ?? (commenting_user == storySubmitter)
+    }
+
+    func usernameColor(isAuthor: Bool) -> Color {
+        // Match Lobsters' CSS precedence; inactive users keep their strike-through
+        // even when the author or new-user color takes precedence.
+        if isAuthor { return .blue }
+        if user_is_new == true { return Color("NewUserUsername") }
+        return user_is_inactive == true ? .secondary : .gray
+    }
+
+    /// The timestamp shown in Lobsters' byline, updated when a comment is edited.
+    var displayDate: Date? {
+        Self.timestampFormatter.date(from: created_at)
+    }
+
+    private static let timestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
+        return formatter
+    }()
 
     static var placeholder: Comment {
         Comment(short_id: "", short_id_url: "", created_at: "2020-09-17T08:35:19.000-05:00", last_edited_at: "2020-09-17T08:35:19.000-05:00", is_deleted: false, is_moderated: false, score: Int.random(in: 3..<25), flags: 0, url: "", comment: ["Hello World!", "To be, or not to be! That is the question!"].randomElement() ?? "", commenting_user: "user")

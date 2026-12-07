@@ -247,15 +247,7 @@ struct StoryView: View {
             diagnosticDetails: (presentedError as? StoryLoadFailure)?.report
         )
         .sheet(item: $commentComposer) { mode in
-            CommentComposerView(
-                mode: mode,
-                storyID: resolvedStoryID,
-                commentsURL: resolvedStoryURL,
-                didSubmit: {
-                    try? await story.load()
-                }
-            )
-            .environmentObject(lobstersSession)
+            makeCommentComposer(mode)
         }
         .confirmationDialog(
             "Delete this comment?",
@@ -289,17 +281,41 @@ struct StoryView: View {
                                    description: Text("This comment could not be found in the discussion."))
         } else {
             HierarchyList(data: focused.map { [$0.thread] } ?? roots, header: { comment in
-                HStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 8) {
                     if !comment.commenting_user.isEmpty {
                         SGNavigationLink(destination: UserView(comment.commenting_user), withChevron: false) {
                             Text(comment.commenting_user)
-                                .foregroundColor(story.story?.submitter_user == comment.commenting_user && story.story?.user_is_author == true ? .blue : .gray)
+                                .foregroundColor(comment.usernameColor(isAuthor:
+                                    my_story.submitter_user == comment.commenting_user && my_story.user_is_author))
+                                .strikethrough(comment.user_is_inactive == true)
+                                .accessibilityValue(comment.user_is_inactive == true
+                                    ? Text("Inactive user")
+                                    : (comment.user_is_new == true ? Text("New user") : Text("")))
+                                .lineLimit(1)
+                        }
+                        if comment.isOriginalPoster(storySubmitter: my_story.submitter_user) {
+                            Text("OP", comment: "Badge identifying the user who submitted the story.")
+                                .font(style: .caption2)
+                                .bold()
+                                .foregroundStyle(Color.blue)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                                .fixedSize()
+                                .accessibilityLabel("Original poster")
+                        }
+                        if let date = comment.displayDate {
+                            Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                                .font(style: .caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                     Spacer()
                     commentVoteButton(comment)
                 }
-            }, rowContent: { comment in
+                .font(style: .subheadline)
+            }, rowContent: { comment, composer in
                 VStack(alignment: .leading, spacing: 8.0) {
                     let html = HTMLView(html: comment.comment.trimmingCharacters(in: .whitespacesAndNewlines))
                     HStack {
@@ -311,15 +327,22 @@ struct StoryView: View {
                             .environmentObject(urlToOpen)
                     }
                     if canInteract {
-                        commentActions(comment)
+                        commentActions(comment, composer: composer)
                     }
                 }
-            }, highlightedCommentID: focusedCommentID, rootDepth: focused?.depth ?? 0).padding(.bottom)
+            }, highlightedCommentID: focusedCommentID, rootDepth: focused?.depth ?? 0,
+                composerContent: canInteract ? { mode in makeCommentComposer(mode) } : nil)
+            .padding(.bottom)
         }
     }
 
     private var canVote: Bool {
         storeModel.owned && lobstersSession.isAuthenticated
+    }
+
+    private func makeCommentComposer(_ mode: CommentComposerMode) -> CommentComposerView {
+        CommentComposerView(mode: mode, storyID: resolvedStoryID, commentsURL: resolvedStoryURL,
+            didSubmit: { try? await story.load() })
     }
 
     private var canInteract: Bool {
@@ -356,16 +379,16 @@ struct StoryView: View {
     }
 
     @ViewBuilder
-    private func commentActions(_ comment: Comment) -> some View {
+    private func commentActions(_ comment: Comment, composer: Binding<CommentComposerMode?>) -> some View {
         HStack(spacing: 16) {
             if comment.can_reply == true {
                 Button("Reply") {
-                    commentComposer = .reply(comment)
+                    composer.wrappedValue = .reply(comment)
                 }
             }
             if comment.can_edit == true {
                 Button("Edit") {
-                    commentComposer = .edit(comment)
+                    composer.wrappedValue = .edit(comment)
                 }
             }
             if comment.can_delete == true {
