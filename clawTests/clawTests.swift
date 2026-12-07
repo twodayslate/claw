@@ -186,6 +186,28 @@ class clawTests: XCTestCase {
         XCTAssertNil(tree.find("missing"))
     }
 
+    func testContinuationCountsAllHiddenRepliesWithoutIncludingParentOrOtherThreads() throws {
+        func node(_ id: String, _ children: [CommentStructure] = []) -> CommentStructure {
+            var comment = Comment.placeholder
+            comment.short_id = id
+            return CommentStructure(comment: comment, children: children)
+        }
+        let branch = node("boundary", [node("reply", [node("deepReply")]), node("siblingReply")])
+        let roots = [node("root", [branch, node("unrelatedReply")]), node("otherThread")]
+        let rows = CommentThreadLayout.rows(for: roots, maximumIndentLevel: 1)
+        let continuation = try XCTUnwrap(rows.first { $0.id == "boundary" }?.continuation)
+        XCTAssertEqual(continuation.descendantCount, 3)
+        XCTAssertEqual(node("leaf").descendantCount, 0)
+        XCTAssertEqual(node("single", [node("onlyReply")]).descendantCount, 1)
+
+        // Re-rooting and a new page boundary must count only what remains hidden there.
+        let nested = CommentThreadLayout.rows(for: [continuation], rootDepth: 1, maximumIndentLevel: 1)
+        XCTAssertEqual(nested.first { $0.id == "reply" }?.continuation?.descendantCount, 1)
+        let collapsed = CommentThreadLayout.rows(for: roots, maximumIndentLevel: 1,
+            collapsedIDs: ["boundary"])
+        XCTAssertNil(collapsed.first { $0.id == "boundary" }?.continuation)
+    }
+
     func testVisibleCommentRowsRespectCollapseAndContinuation() {
         func node(_ id: String, _ children: [CommentStructure] = []) -> CommentStructure {
             var comment = Comment.placeholder

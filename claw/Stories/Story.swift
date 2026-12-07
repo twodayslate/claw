@@ -67,6 +67,11 @@ struct CommentStructure: Codable, Identifiable {
     var comment: Comment
     var children: [CommentStructure] = []
 
+    /// All replies below this comment, excluding the comment itself.
+    var descendantCount: Int {
+        children.reduce(0) { $0 + 1 + $1.descendantCount }
+    }
+
     /// Retain the discussion depth when opening a subtree directly.
     func find(_ commentID: String, atDepth depth: Int = 0) -> (thread: CommentStructure, depth: Int)? {
         if id == commentID { return (self, depth) }

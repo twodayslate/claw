@@ -352,6 +352,8 @@ class clawUITests: XCTestCase {
 
         let firstContinuation = app.buttons["continue-thread-depth3"]
         reveal(firstContinuation)
+        XCTAssertTrue(firstContinuation.label.contains("7 more comments"), firstContinuation.label)
+        XCTAssertGreaterThanOrEqual(firstContinuation.frame.height, 44)
         XCTAssertFalse(app.staticTexts["Depth 4 comment"].exists)
         XCTAssertFalse(app.buttons["continue-thread-leaf3"].exists)
         let originalIndent = app.staticTexts["Depth 3 comment"].frame.minX
@@ -365,6 +367,7 @@ class clawUITests: XCTestCase {
 
         let secondContinuation = app.buttons["continue-thread-depth6"]
         reveal(secondContinuation)
+        XCTAssertTrue(secondContinuation.label.contains("3 more comments"), secondContinuation.label)
         secondContinuation.tap()
         XCTAssertTrue(app.staticTexts["Depth 6 comment"].waitForExistence(timeout: 5))
         app.staticTexts["Depth 6 comment"].tap()
@@ -383,6 +386,12 @@ class clawUITests: XCTestCase {
         reveal(app.staticTexts["Independent root comment"])
         reveal(app.staticTexts["Short branch depth 3"])
         XCTAssertFalse(app.buttons["continue-thread-leaf3"].exists)
+        let singleContinuation = app.buttons["continue-thread-single3"]
+        reveal(singleContinuation)
+        XCTAssertTrue(singleContinuation.label.contains("1 more comment"), singleContinuation.label)
+        XCTAssertFalse(singleContinuation.label.contains("1 more comments"), singleContinuation.label)
+        singleContinuation.tap()
+        XCTAssertTrue(app.staticTexts["Single reply branch depth 4"].waitForExistence(timeout: 5))
     }
 
     private func requireCommentFixture() throws {
