@@ -59,7 +59,9 @@ class GenericArrayFetcher<T: Hashable & Codable>: ObservableObject {
     }
     
     func loadIfEmpty() async throws {
-        if !hasLoadedContent && self.items.isEmpty {
+        // Provisional cached rows do not complete the initial page load or
+        // establish a pagination cursor. Retry until that load succeeds.
+        if !hasLoadedContent {
             try await self.load()
         }
     }

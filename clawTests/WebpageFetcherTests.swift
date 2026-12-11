@@ -1298,3 +1298,65 @@ extension WebpageFetcherTests {
         }
     }
 }
+
+extension WebpageFetcherTests {
+    @MainActor
+    func testCancelledCachedTagAppearanceRetriesAndRestoresPagination() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: configuration)
+        let throttle = LobstersRequestThrottle(minimumInterval: 1)
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: throttle)
+        let tags = ["cancelled-tag-cache"]
+        let url = APIConfiguration.shared.tagStoryWebpageURL(tags: tags)
+        var warmup = URLRequest(url: url)
+        await warmup.setUserAgent()
+        var cached = NewestStory.placeholder
+        cached.short_id = "cached"
+        var cachedNext = cached
+        cachedNext.short_id = "cached-next"
+        TagStoryFetcher.cachedStories[tags] = ParsedStoryList(
+            stories: [cached, cachedNext], skippedStoryCount: 1)
+        let requests = StoryRequestCounter()
+        WebpageURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(url.host ?? ""))
+            requests.increment()
+            let id = url.path.hasSuffix("/page/2") ? "next" : "fresh"
+            let html = "<ol class='stories'><li class='story' data-shortid='\(id)'><h2 class='link'><a class='u-url' href='/s/\(id)'>\(id)</a></h2></li></ol>"
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                headerFields: nil)!, Data(html.utf8))
+        }
+        defer {
+            WebpageURLProtocol.requestHandler = nil
+            network.invalidateAndCancel()
+            TagStoryFetcher.cachedStories.removeValue(forKey: tags)
+        }
+        try await throttle.acquire(url)
+        let fetcher = TagStoryFetcher(tags: tags, pageLoader: loader)
+        let appearance = Task { try await fetcher.loadIfEmpty() }
+        defer { appearance.cancel() }
+        for _ in 0..<100 where fetcher.items.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(fetcher.items.map(\.id), ["cached", "cached-next"])
+        appearance.cancel()
+        _ = await appearance.result
+        XCTAssertEqual(requests.count, 0, "Leaving must cancel the queued initial request")
+
+        try await fetcher.loadIfEmpty()
+        XCTAssertEqual(requests.count, 1, "Returning must retry despite provisional cached rows")
+        XCTAssertEqual(fetcher.items.map(\.id), ["fresh"])
+        XCTAssertEqual(fetcher.page, 2)
+        XCTAssertEqual(fetcher.skippedStoryCount, 0)
+        XCTAssertFalse(fetcher.loadFailed)
+        try await fetcher.loadIfEmpty()
+        XCTAssertEqual(requests.count, 1, "A completed initial load must still be reused")
+
+        try await fetcher.more(fetcher.items.last)
+        XCTAssertEqual(requests.count, 2, "Pagination must resume from the refreshed cursor")
+        XCTAssertEqual(fetcher.items.map(\.id), ["fresh", "next"])
+        XCTAssertEqual(fetcher.page, 3)
+    }
+}
