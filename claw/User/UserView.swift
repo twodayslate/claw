@@ -19,11 +19,11 @@ struct UserView: View {
     var username: String?
     @Environment(\.didReselect) var didReselect
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.layoutDirection) private var layoutDirection
     @State private var error: Error?
     @State private var avatarScrollOffset: CGFloat = 0
     @State private var initialAvatarFrame: CGRect?
     @State private var titleAvatarFrame: CGRect?
+    @State private var titleNameFrame: CGRect?
     
     @Environment(Settings.self) var settings
     @EnvironmentObject var urlToOpen: ObservableURL
@@ -237,6 +237,11 @@ struct UserView: View {
                             .font(style: .headline)
                             .lineLimit(1)
                             .accessibilityIdentifier("user-profile-name")
+                            .onGeometryChange(for: CGRect.self) { geometry in
+                                geometry.frame(in: .global)
+                            } action: { frame in
+                                titleNameFrame = frame
+                            }
                     }
                 }
             }
@@ -247,10 +252,10 @@ struct UserView: View {
                     user: user,
                     sourceAnchor: sourceAnchor,
                     destinationFrame: titleAvatarFrame,
+                    titleFrame: titleNameFrame,
                     progress: avatarCollapseProgress,
                     horizontalProgress: avatarHorizontalProgress,
-                    scrollOffset: avatarScrollOffset,
-                    layoutDirection: layoutDirection
+                    scrollOffset: avatarScrollOffset
                 )
             }
         }
@@ -324,10 +329,10 @@ private struct UserAvatarPortal: View {
     let user: NewestUser
     let sourceAnchor: Anchor<CGRect>?
     let destinationFrame: CGRect?
+    let titleFrame: CGRect?
     let progress: CGFloat
     let horizontalProgress: CGFloat
     let scrollOffset: CGFloat
-    let layoutDirection: LayoutDirection
 
     var body: some View {
         GeometryReader { geometry in
@@ -378,7 +383,10 @@ private struct UserAvatarPortal: View {
         // Align the edge nearest the username early. Interpolating centers lets
         // the still-large avatar cover the text as it enters the navigation bar.
         let x: CGFloat
-        if layoutDirection == .rightToLeft {
+        // The toolbar can mirror independently of the profile's environment.
+        // Use its measured placement to choose the edge beside the username.
+        if let titleFrame, let destinationFrame,
+           destinationFrame.midX > titleFrame.midX {
             x = source.minX + ((destination.minX - source.minX) * horizontalProgress)
         } else {
             let trailingEdge = source.maxX
