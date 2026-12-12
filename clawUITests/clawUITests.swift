@@ -163,6 +163,71 @@ class clawUITests: XCTestCase {
         XCTAssertEqual(storyTitle.label, voteFixtureTitle)
     }
 
+    func testProfileTitleAndAvatarStaySeparateWhileScrolling() throws {
+        _ = try localBaseURL()
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+
+        let byline = app.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH 'via test '"
+        )).firstMatch
+        XCTAssertTrue(byline.waitForExistence(timeout: 30))
+        byline.tap()
+
+        let bar = app.navigationBars["test"]
+        let avatar = app.images["user-profile-avatar"]
+        let name = bar.staticTexts["user-profile-name"]
+        XCTAssertTrue(avatar.waitForExistence(timeout: 20))
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        let expandedWidth = avatar.frame.width
+        let scrollView = app.scrollViews.firstMatch
+
+        func checkTitle(_ state: String) {
+            XCTAssertLessThan(bar.frame.height, 70, "Unexpected large title at \(state)")
+            XCTAssertFalse(
+                avatar.frame.intersects(name.frame),
+                "The avatar covers the username at \(state)."
+            )
+            let capture = XCTAttachment(screenshot: app.screenshot())
+            capture.name = "Profile - \(state)"
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
+
+        checkTitle("top")
+        for step in 1...7 {
+            let start = scrollView.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.6, dy: 0.65)
+            )
+            start.press(
+                forDuration: 0.1,
+                thenDragTo: start.withOffset(CGVector(dx: 0, dy: -30)),
+                withVelocity: XCUIGestureVelocity(rawValue: 60),
+                thenHoldForDuration: 1
+            )
+            checkTitle("partial scroll \(step)")
+            if step == 1 {
+                XCTAssertLessThan(avatar.frame.width, expandedWidth)
+                XCTAssertGreaterThan(avatar.frame.width, 35)
+            }
+        }
+        XCTAssertLessThan(avatar.frame.width, expandedWidth)
+
+        // Keep checking after LazyVStack recycles the original avatar marker.
+        scrollView.swipeUp()
+        scrollView.swipeUp()
+        XCTAssertTrue(avatar.exists)
+        XCTAssertLessThan(avatar.frame.width, 35)
+        checkTitle("collapsed")
+
+        for _ in 0..<6 where avatar.frame.width < expandedWidth - 2 {
+            scrollView.swipeDown(velocity: .fast)
+        }
+        XCTAssertEqual(avatar.frame.width, expandedWidth, accuracy: 2)
+        checkTitle("returned to top")
+    }
+
     func testSignedInProfileShowsSubmittedStoryAndOpensIt() throws {
         let app = configuredApplication()
         app.launch()
