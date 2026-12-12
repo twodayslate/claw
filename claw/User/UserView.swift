@@ -29,6 +29,7 @@ struct UserView: View {
 
     private enum Layout {
         static let profileAvatarSize: CGFloat = 100
+        static let profileAvatarPadding: CGFloat = 16
         static let titleAvatarSize: CGFloat = 28
         static let titleAvatarSpacing: CGFloat = 8
     }
@@ -72,7 +73,7 @@ struct UserView: View {
                             .accessibilityHidden(true)
                         Spacer()
                     }
-                    .padding(.vertical)
+                    .padding(.vertical, Layout.profileAvatarPadding)
 
                     if let karma = user.karma {
                         HStack {
@@ -216,9 +217,7 @@ struct UserView: View {
         .toolbar {
             if self.user != nil {
                 ToolbarItem(placement: .principal) {
-                    HStack(
-                        spacing: Layout.titleAvatarSpacing * avatarHorizontalProgress
-                    ) {
+                    HStack(spacing: 0) {
                         Color.clear
                             .frame(
                                 width: Layout.titleAvatarSize,
@@ -229,7 +228,12 @@ struct UserView: View {
                             } action: { frame in
                                 titleAvatarFrame = frame
                             }
-                            .frame(width: Layout.titleAvatarSize * avatarHorizontalProgress)
+                            .padding(.trailing, Layout.titleAvatarSpacing)
+                            .frame(
+                                width: (Layout.titleAvatarSize + Layout.titleAvatarSpacing)
+                                    * avatarTitleProgress,
+                                alignment: .trailing
+                            )
                             .accessibilityHidden(true)
 
                         Text(self.username ?? "")
@@ -319,6 +323,19 @@ struct UserView: View {
     private var avatarHorizontalProgress: CGFloat {
         // Make room beside the username before the avatar reaches the bar.
         min(avatarCollapseProgress * 3, 1)
+    }
+
+    private var avatarTitleProgress: CGFloat {
+        guard let initialAvatarFrame, let titleAvatarFrame else {
+            return 0
+        }
+
+        let verticalTravel = initialAvatarFrame.minY - titleAvatarFrame.minY
+        let distanceIntoBar = verticalTravel * avatarCollapseProgress
+            - Layout.profileAvatarPadding
+        // Keep the username centered until the avatar crosses the header padding
+        // into the bar, then make room before it reaches the other controls.
+        return min(max(distanceIntoBar / (Layout.titleAvatarSize / 2), 0), 1)
     }
 }
 

@@ -199,6 +199,12 @@ class clawUITests: XCTestCase {
 
         func checkTitle(_ state: String) {
             XCTAssertLessThan(bar.frame.height, 70, "Unexpected large title at \(state)")
+            if avatar.frame.minY > bar.frame.maxY {
+                XCTAssertEqual(
+                    name.frame.midX, bar.frame.midX, accuracy: 1,
+                    "The username is off center before the avatar enters the bar at \(state)."
+                )
+            }
             XCTAssertFalse(
                 avatar.frame.intersects(name.frame),
                 "The avatar covers the username at \(state)."
