@@ -234,11 +234,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(avatar.exists)
         XCTAssertLessThan(avatar.frame.width, 35)
         checkTitle("collapsed")
-        if rightToLeft {
-            XCTAssertGreaterThan(avatar.frame.minX, name.frame.maxX)
-        } else {
-            XCTAssertLessThan(avatar.frame.maxX, name.frame.minX)
-        }
+        XCTAssertLessThan(avatar.frame.maxX, name.frame.minX)
 
         for _ in 0..<6 where avatar.frame.width < expandedWidth - 2 {
             scrollView.swipeDown(velocity: .fast)

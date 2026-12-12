@@ -23,7 +23,6 @@ struct UserView: View {
     @State private var avatarScrollOffset: CGFloat = 0
     @State private var initialAvatarFrame: CGRect?
     @State private var titleAvatarFrame: CGRect?
-    @State private var titleNameFrame: CGRect?
     
     @Environment(Settings.self) var settings
     @EnvironmentObject var urlToOpen: ObservableURL
@@ -237,12 +236,10 @@ struct UserView: View {
                             .font(style: .headline)
                             .lineLimit(1)
                             .accessibilityIdentifier("user-profile-name")
-                            .onGeometryChange(for: CGRect.self) { geometry in
-                                geometry.frame(in: .global)
-                            } action: { frame in
-                                titleNameFrame = frame
-                            }
                     }
+                    // Match the title group to the avatar's absolute coordinates,
+                    // including when UIKit mirrors the surrounding navigation bar.
+                    .environment(\.layoutDirection, .leftToRight)
                 }
             }
         }
@@ -252,11 +249,11 @@ struct UserView: View {
                     user: user,
                     sourceAnchor: sourceAnchor,
                     destinationFrame: titleAvatarFrame,
-                    titleFrame: titleNameFrame,
                     progress: avatarCollapseProgress,
                     horizontalProgress: avatarHorizontalProgress,
                     scrollOffset: avatarScrollOffset
                 )
+                .environment(\.layoutDirection, .leftToRight)
             }
         }
         .onReceive(didReselect) { _ in
@@ -329,7 +326,6 @@ private struct UserAvatarPortal: View {
     let user: NewestUser
     let sourceAnchor: Anchor<CGRect>?
     let destinationFrame: CGRect?
-    let titleFrame: CGRect?
     let progress: CGFloat
     let horizontalProgress: CGFloat
     let scrollOffset: CGFloat
@@ -382,17 +378,9 @@ private struct UserAvatarPortal: View {
         let height = source.height + ((destination.height - source.height) * progress)
         // Align the edge nearest the username early. Interpolating centers lets
         // the still-large avatar cover the text as it enters the navigation bar.
-        let x: CGFloat
-        // The toolbar can mirror independently of the profile's environment.
-        // Use its measured placement to choose the edge beside the username.
-        if let titleFrame, let destinationFrame,
-           destinationFrame.midX > titleFrame.midX {
-            x = source.minX + ((destination.minX - source.minX) * horizontalProgress)
-        } else {
-            let trailingEdge = source.maxX
-                + ((destination.maxX - source.maxX) * horizontalProgress)
-            x = trailingEdge - width
-        }
+        let trailingEdge = source.maxX
+            + ((destination.maxX - source.maxX) * horizontalProgress)
+        let x = trailingEdge - width
 
         return CGRect(
             x: x,
