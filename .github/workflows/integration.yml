@@ -150,6 +150,7 @@ jobs:
           xcode-version: ${{ env.XCODE_VERSION }}
 
       - name: Prepare Xcode
+        id: xcode
         shell: bash
         run: |
           xcodebuild -downloadComponent MetalToolchain
@@ -158,37 +159,56 @@ jobs:
             'any(.runtimes[]; .isAvailable and .identifier == $id)' >/dev/null; then
             xcodebuild -downloadPlatform iOS -buildVersion "$SIMULATOR_OS"
           fi
+          # Device-specific runtimes can share the same iOS version. Select
+          # the standard image and collapse duplicate registrations.
+          runtime_build="$(xcrun simctl list runtimes --json | jq -er --arg id "$runtime_id" \
+            '[.runtimes[] | select(.isAvailable and .identifier == $id) | .buildversion] | unique | if length == 1 then .[0] else error("Expected one iOS runtime build") end')"
+          echo "Using simulator runtime $runtime_id ($runtime_build)."
+          echo "runtime=$runtime_id" >> "$GITHUB_OUTPUT"
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Create isolated simulator
-        id: create-simulator
+      - name: Install SimSlim
+        timeout-minutes: 5
         shell: bash
         run: |
-          # Device-specific runtimes can share the same version. Select the
-          # standard image, and collapse duplicate CoreSimulator registrations.
-          expected_runtime="com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS//./-}"
-          runtime_id="$(xcrun simctl list runtimes --json | jq -er --arg id "$expected_runtime" \
-            '[.runtimes[] | select(.isAvailable and .identifier == $id) | .identifier] | unique | if length == 1 then .[0] else error("Expected the configured iOS runtime") end')"
+          simslim_directory="$(mktemp -d "$RUNNER_TEMP/claw-simslim.XXXXXX")"
+          archive="$simslim_directory/simslim.tar.gz"
+          curl --fail --location --retry 3 \
+            --output "$archive" \
+            https://github.com/MobAI-App/simslim/releases/download/v0.16.0/simslim-v0.16.0-macos-arm64.tar.gz
+          echo "3624ae9ed9fe22f9ad74f50ef29d37ed90f7e99eaf49b4c9e62c7b19ac0d72ad  $archive" | shasum -a 256 --check
+          tar -xzf "$archive" -C "$simslim_directory" simslim
+          chmod +x "$simslim_directory/simslim"
+          "$simslim_directory/simslim" version
+          echo "$simslim_directory" >> "$GITHUB_PATH"
+
+      # Record ownership before boot so cleanup also runs if SimSlim fails or
+      # setup is cancelled. No cached template or additional clone is created.
+      - name: Create isolated simulator
+        id: simulator
+        shell: bash
+        run: |
           device_type="$(xcrun simctl list devicetypes --json | jq -er --arg model "$SIMULATOR_MODEL" \
             '[.devicetypes[] | select(.name == $model) | .identifier] | unique | if length == 1 then .[0] else error("Expected one device type") end')"
-          simulator_id="$(xcrun simctl create "Claw CI $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.name }}" "$device_type" "$runtime_id")"
-          echo "udid=$simulator_id" >> "$GITHUB_OUTPUT"
+          simulator_id="$(xcrun simctl create "Claw CI $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.name }}" \
+            "$device_type" '${{ steps.xcode.outputs.runtime }}')"
+          echo "sim-udid=$simulator_id" >> "$GITHUB_OUTPUT"
 
-      - name: Setup simulator
-        id: simulator
-        uses: futureware-tech/simulator-action@v5
-        with:
-          udid: ${{ steps.create-simulator.outputs.udid }}
-          erase_before_boot: false
-          wait_for_boot: true
-          shutdown_after_job: false
-
-      - name: Verify simulator StoreKit service
-        timeout-minutes: 2
+      # Tests run serially on this job's device. A host-wide SimSlim watcher
+      # would also affect simulators belonging to other jobs.
+      - name: Boot isolated simulator with SimSlim
+        timeout-minutes: 12
         shell: bash
         run: |
-          simulator_id='${{ steps.simulator.outputs.udid }}'
+          simslim on '${{ steps.simulator.outputs.sim-udid }}' \
+            --profile .ci/harness/.ci/simslim-ci.json
+
+      - name: Verify simulator StoreKit service
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          simulator_id='${{ steps.simulator.outputs.sim-udid }}'
           # StoreKitTest waits for this service even when purchases are local.
           # Start it explicitly on the self-hosted runner and fail before the
           # suite if the runtime cannot provide it. Do not restart a live daemon.
@@ -200,17 +220,24 @@ jobs:
               "$runtime_root/System/Library/LaunchDaemons/com.apple.storekitd.plist"
           fi
           xcrun simctl spawn "$simulator_id" launchctl kickstart "$service"
-          for attempt in {1..15}; do
+          # On a cold boot, storekitd can stay in xpcproxy for over a minute
+          # before it starts. Give it four minutes regardless of simctl latency.
+          started=$SECONDS
+          while true; do
             status="$(xcrun simctl spawn "$simulator_id" launchctl print "$service")"
-            if grep -q 'state = running' <<< "$status"; then
-              echo "Simulator StoreKit service is running."
+            state="$(awk -F ' = ' '/^[[:space:]]*state = / {print $2; exit}' <<< "$status")"
+            elapsed=$((SECONDS - started))
+            echo "Simulator StoreKit service after ${elapsed}s: ${state:-unknown}"
+            if [[ "$state" == running ]]; then
               exit 0
             fi
-            sleep 2
+            if (( elapsed >= 240 )); then
+              echo "$status"
+              echo "::error::Simulator StoreKit service did not start after ${elapsed}s."
+              exit 1
+            fi
+            sleep 5
           done
-          echo "$status"
-          echo "::error::Simulator StoreKit service did not start."
-          exit 1
 
       - name: Isolate Lobsters network port
         working-directory: ${{ env.LOBSTERS_DIRECTORY }}
@@ -414,7 +441,7 @@ jobs:
       - name: Run unit, integration, and UI tests
         shell: bash
         run: |
-          simulator_id='${{ steps.simulator.outputs.udid }}'
+          simulator_id='${{ steps.simulator.outputs.sim-udid }}'
           # The runner can unregister StoreKit between boot and test launch.
           # Keep this job's simulator service registered throughout testing.
           (
@@ -491,10 +518,10 @@ jobs:
           fi
 
       - name: Delete isolated simulator
-        if: ${{ always() && steps.create-simulator.outputs.udid != '' }}
+        if: ${{ always() && steps.simulator.outputs.sim-udid != '' }}
         shell: bash
         run: |
-          simulator_id='${{ steps.create-simulator.outputs.udid }}'
+          simulator_id='${{ steps.simulator.outputs.sim-udid }}'
           xcrun simctl shutdown "$simulator_id" || true
           xcrun simctl delete "$simulator_id"
 

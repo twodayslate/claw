@@ -1,0 +1,12 @@
+{
+  "name": "Claw CI",
+  "description": "Keep StoreKit purchases, account and keychain access, web links, and share sheet destinations available during integration tests.",
+  "except": [
+    "store",
+    "icloud",
+    "web",
+    "connectivity",
+    "messaging",
+    "photos"
+  ]
+}
