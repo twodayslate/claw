@@ -92,6 +92,11 @@ Push/PR checks run development only and cannot satisfy the combined nightly cach
 CI uses one Puma process and request thread because Lobsters development mode
 rewrites generated inline templates on disk; concurrent writers can truncate them.
 
+Each integration job boots a fresh simulator from a MobAI image cached by runtime build.
+The [SimSlim profile](.ci/simslim-ci.json) keeps StoreKit, web, account, and
+sharing services available. Tests run serially on that simulator, so the job
+does not run a watcher across other simulators on the host.
+
 #### Comment depth and link regression tests
 
 Comment indentation adapts to the available pane width and Dynamic Type size.

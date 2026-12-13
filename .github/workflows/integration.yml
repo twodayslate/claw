@@ -150,6 +150,7 @@ jobs:
           xcode-version: ${{ env.XCODE_VERSION }}
 
       - name: Prepare Xcode
+        id: xcode
         shell: bash
         run: |
           xcodebuild -downloadComponent MetalToolchain
@@ -158,37 +159,34 @@ jobs:
             'any(.runtimes[]; .isAvailable and .identifier == $id)' >/dev/null; then
             xcodebuild -downloadPlatform iOS -buildVersion "$SIMULATOR_OS"
           fi
+          # Device-specific runtimes can share the same iOS version. Cache the
+          # standard runtime by build and collapse duplicate registrations.
+          runtime_build="$(xcrun simctl list runtimes --json | jq -er --arg id "$runtime_id" \
+            '[.runtimes[] | select(.isAvailable and .identifier == $id) | .buildversion] | unique | if length == 1 then .[0] else error("Expected one iOS runtime build") end')"
+          echo "runtime=$runtime_id" >> "$GITHUB_OUTPUT"
+          echo "build=$runtime_build" >> "$GITHUB_OUTPUT"
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Create isolated simulator
-        id: create-simulator
-        shell: bash
-        run: |
-          # Device-specific runtimes can share the same version. Select the
-          # standard image, and collapse duplicate CoreSimulator registrations.
-          expected_runtime="com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS//./-}"
-          runtime_id="$(xcrun simctl list runtimes --json | jq -er --arg id "$expected_runtime" \
-            '[.runtimes[] | select(.isAvailable and .identifier == $id) | .identifier] | unique | if length == 1 then .[0] else error("Expected the configured iOS runtime") end')"
-          device_type="$(xcrun simctl list devicetypes --json | jq -er --arg model "$SIMULATOR_MODEL" \
-            '[.devicetypes[] | select(.name == $model) | .identifier] | unique | if length == 1 then .[0] else error("Expected one device type") end')"
-          simulator_id="$(xcrun simctl create "Claw CI $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.name }}" "$device_type" "$runtime_id")"
-          echo "udid=$simulator_id" >> "$GITHUB_OUTPUT"
-
-      - name: Setup simulator
+      # Tests run serially on one disposable clone. Apply SimSlim only to
+      # that clone, since a host-wide watcher would affect other jobs.
+      - name: Boot isolated simulator with SimSlim
         id: simulator
-        uses: futureware-tech/simulator-action@v5
+        uses: MobAI-App/mobai-ci@8644277b672d6e2579dcb871abc0274687dc117a # v1
         with:
-          udid: ${{ steps.create-simulator.outputs.udid }}
-          erase_before_boot: false
-          wait_for_boot: true
-          shutdown_after_job: false
+          version: "0.20.1"
+          boot-sim: "true"
+          sim-device-type: ${{ env.SIMULATOR_MODEL }}
+          sim-runtime: ${{ steps.xcode.outputs.runtime }}
+          sim-cache-key: ${{ steps.xcode.outputs.build }}
+          sim-slim: .ci/harness/.ci/simslim-ci.json
+          decision-cache: "false"
 
       - name: Verify simulator StoreKit service
         timeout-minutes: 6
         shell: bash
         run: |
-          simulator_id='${{ steps.simulator.outputs.udid }}'
+          simulator_id='${{ steps.simulator.outputs.sim-udid }}'
           # StoreKitTest waits for this service even when purchases are local.
           # Start it explicitly on the self-hosted runner and fail before the
           # suite if the runtime cannot provide it. Do not restart a live daemon.
@@ -421,7 +419,7 @@ jobs:
       - name: Run unit, integration, and UI tests
         shell: bash
         run: |
-          simulator_id='${{ steps.simulator.outputs.udid }}'
+          simulator_id='${{ steps.simulator.outputs.sim-udid }}'
           # The runner can unregister StoreKit between boot and test launch.
           # Keep this job's simulator service registered throughout testing.
           (
@@ -498,10 +496,10 @@ jobs:
           fi
 
       - name: Delete isolated simulator
-        if: ${{ always() && steps.create-simulator.outputs.udid != '' }}
+        if: ${{ always() && steps.simulator.outputs.sim-udid != '' }}
         shell: bash
         run: |
-          simulator_id='${{ steps.create-simulator.outputs.udid }}'
+          simulator_id='${{ steps.simulator.outputs.sim-udid }}'
           xcrun simctl shutdown "$simulator_id" || true
           xcrun simctl delete "$simulator_id"
 
