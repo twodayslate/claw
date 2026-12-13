@@ -789,7 +789,7 @@ class clawUITests: XCTestCase {
         }
     }
 
-    private func signInToLocalLobstersIfNeeded(_ app: XCUIApplication) {
+    private func signInToLocalLobstersIfNeeded(_ app: XCUIApplication, username: String = "test") {
         selectTab("Settings", in: app)
 
         let signedInControl = app.buttons["Submit a Story"]
@@ -801,7 +801,9 @@ class clawUITests: XCTestCase {
         }
 
         if signedInControl.exists {
-            return
+            if app.staticTexts["Signed in as \(username)"].exists { return }
+            app.buttons["Sign Out"].tap()
+            XCTAssertTrue(signInButton.waitForExistence(timeout: 20))
         }
 
         XCTAssertTrue(
@@ -822,7 +824,7 @@ class clawUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(usernameField.waitForExistence(timeout: 15))
         usernameField.tap()
-        usernameField.typeText("test")
+        usernameField.typeText(username)
 
         let passwordField = webView.secureTextFields.firstMatch
         XCTAssertTrue(passwordField.waitForExistence(timeout: 5))
@@ -945,6 +947,46 @@ class clawUITests: XCTestCase {
 }
 
 extension clawUITests {
+    func testProfileSignOutRemovesModeratorOnlyComments() throws {
+        guard ProcessInfo.processInfo.environment["RUN_PROFILE_FIELDS_TESTS"] == "1" else {
+            throw XCTSkip("Requires the disposable profile fixture")
+        }
+        let base = try localBaseURL()
+        let app = configuredApplication()
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app, username: "profile_moderator")
+        // The link presents a profile independently of the Settings account row.
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~profile_moderator")))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Active moderator"))
+            .firstMatch.waitForExistence(timeout: 20))
+        let scrollView = app.scrollViews.firstMatch
+        let picker = app.segmentedControls["user-activity-picker"]
+        scroll(scrollView, untilHittable: picker)
+        picker.buttons["Comments"].tap()
+        let privateText = app.staticTexts["Moderator-only profile comment for sign-out."]
+        scroll(scrollView, untilHittable: privateText)
+        XCTAssertTrue(privateText.waitForExistence(timeout: 15))
+        let publicText = app.staticTexts["Public profile comment for sign-out."]
+        scroll(scrollView, untilHittable: publicText)
+        XCTAssertTrue(privateText.isHittable, "Both comment bodies must be visible before sign-out")
+        captureProfile("Moderator comment before sign-out", app: app)
+
+        let actions = app.buttons["user-profile-actions"]
+        actions.tap()
+        let signOut = app.buttons["user-profile-sign-out"]
+        XCTAssertTrue(signOut.waitForExistence(timeout: 5))
+        signOut.tap()
+        actions.tap()
+        XCTAssertTrue(signOut.waitForNonExistence(timeout: 20))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
+        XCTAssertTrue(app.staticTexts["user-profile-name"].exists, "The profile must remain open")
+        XCTAssertTrue(publicText.waitForExistence(timeout: 15))
+        captureProfile("Profile comments after sign-out", app: app)
+        XCTAssertTrue(privateText.waitForNonExistence(timeout: 8),
+                      "Signing out must remove moderator-only comment bodies")
+    }
+
     func testProfileSharingAndSignOut() throws {
         guard ProcessInfo.processInfo.environment["RUN_PROFILE_FIELDS_TESTS"] == "1" else {
             throw XCTSkip("Requires the disposable profile fixture")

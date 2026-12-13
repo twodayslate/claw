@@ -34,12 +34,36 @@ enum UserCommentParser {
 
 @MainActor
 final class UserCommentFetcher: GenericArrayFetcher<UserComment> {
+    private final class WeakReference {
+        weak var value: UserCommentFetcher?
+
+        init(_ value: UserCommentFetcher) { self.value = value }
+    }
+
+    private static var liveFetchers = [WeakReference]()
     let username: String
     private let pageLoader: LobstersPageLoader
 
     init(username: String, pageLoader: LobstersPageLoader = .shared) {
         self.username = username
         self.pageLoader = pageLoader
+        super.init()
+        Self.liveFetchers.append(WeakReference(self))
+    }
+
+    static func invalidateLiveContent() {
+        liveFetchers.removeAll { $0.value == nil }
+        for fetcher in liveFetchers.compactMap(\.value) {
+            // Reject pending authenticated results as well as clearing cached rows.
+            fetcher.invalidateContent()
+        }
+    }
+
+    static func reloadLiveFetchers() async {
+        liveFetchers.removeAll { $0.value == nil }
+        for fetcher in liveFetchers.compactMap(\.value) where fetcher.hasRequestedContent {
+            try? await fetcher.loadSupersedingPendingLoads()
+        }
     }
 
     override func load() async throws {

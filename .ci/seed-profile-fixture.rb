@@ -26,3 +26,15 @@ tag = Tag.find_by!(tag: 'test')
   comment = Comment.find_or_initialize_by(story: story, user: u, comment: "Profile comment #{i + 1}: A useful discussion about building a better reader.")
   comment.save!
 end
+
+# Keep the moderator-only comment separate from the public profile fixture.
+moderator = User.find_or_initialize_by(username: 'profile_moderator')
+moderator.assign_attributes(email: 'profile-moderator@lobsters.example', password: 'test',
+  password_confirmation: 'test', invited_by_user: system, is_moderator: true)
+moderator.save!
+story = Story.find_by!(title: 'Claw Profile Story 3')
+Comment.find_or_create_by!(story: story, user: moderator,
+  comment: 'Public profile comment for sign-out.')
+deleted = Comment.find_or_create_by!(story: story, user: moderator,
+  comment: 'Moderator-only profile comment for sign-out.')
+deleted.update_columns(is_deleted: true)

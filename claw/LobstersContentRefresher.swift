@@ -13,6 +13,7 @@ final class LobstersContentRefresher {
 
     init(refreshLiveContent: (() async -> Void)? = nil) {
         self.refreshLiveContent = refreshLiveContent ?? {
+            await UserCommentFetcher.reloadLiveFetchers()
             await Self.refreshHottest()
             await Self.refreshNewest()
             await StoryFetcher.reloadLiveFetchers()
@@ -27,6 +28,7 @@ final class LobstersContentRefresher {
         if clearingLiveContent {
             Self.clearLiveContent()
         } else {
+            UserCommentFetcher.invalidateLiveContent()
             StoryFetcher.cachedStories.removeAll()
             TagStoryFetcher.cachedStories.removeAll()
         }
@@ -53,6 +55,7 @@ final class LobstersContentRefresher {
     }
 
     static func clearLiveContent() {
+        UserCommentFetcher.invalidateLiveContent()
         HottestFetcher.shared.invalidateContent()
         NewestFetcher.shared.invalidateContent()
         StoryFetcher.invalidateLiveContent()

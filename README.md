@@ -40,10 +40,13 @@ LOBSTERS_BASE_URL=http://localhost:3012 COMPOSE_PROJECT_NAME=claw-lobsters-profi
 ```
 
 Run `testLocalExpandedUserProfileAndComments` in `clawTests`, and
-`testExpandedProfileActivity` and `testProfileSharingAndSignOut` in `clawUITests`, with
+`testExpandedProfileActivity`, `testProfileSharingAndSignOut`, and
+`testProfileSignOutRemovesModeratorOnlyComments` in `clawUITests`, with
 `TEST_RUNNER_RUN_PROFILE_FIELDS_TESTS=1` and
 `TEST_RUNNER_CLAW_UI_TEST_BASE_URL` set to that loopback URL. Use a normally signed
 Debug simulator build so the shared keychain entitlement is available.
+The fixture includes `profile_moderator` (password `test`) and a deleted comment
+to verify that an open profile clears moderator-only content after sign-out.
 
 ### Network request behavior
 
