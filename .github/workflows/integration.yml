@@ -185,7 +185,7 @@ jobs:
           shutdown_after_job: false
 
       - name: Verify simulator StoreKit service
-        timeout-minutes: 2
+        timeout-minutes: 6
         shell: bash
         run: |
           simulator_id='${{ steps.simulator.outputs.udid }}'
@@ -200,17 +200,24 @@ jobs:
               "$runtime_root/System/Library/LaunchDaemons/com.apple.storekitd.plist"
           fi
           xcrun simctl spawn "$simulator_id" launchctl kickstart "$service"
-          for attempt in {1..15}; do
+          # On a cold boot, storekitd can stay in xpcproxy for over a minute
+          # before it starts. Give it four minutes regardless of simctl latency.
+          started=$SECONDS
+          while true; do
             status="$(xcrun simctl spawn "$simulator_id" launchctl print "$service")"
-            if grep -q 'state = running' <<< "$status"; then
-              echo "Simulator StoreKit service is running."
+            state="$(awk -F ' = ' '/^[[:space:]]*state = / {print $2; exit}' <<< "$status")"
+            elapsed=$((SECONDS - started))
+            echo "Simulator StoreKit service after ${elapsed}s: ${state:-unknown}"
+            if [[ "$state" == running ]]; then
               exit 0
             fi
-            sleep 2
+            if (( elapsed >= 240 )); then
+              echo "$status"
+              echo "::error::Simulator StoreKit service did not start after ${elapsed}s."
+              exit 1
+            fi
+            sleep 5
           done
-          echo "$status"
-          echo "::error::Simulator StoreKit service did not start."
-          exit 1
 
       - name: Isolate Lobsters network port
         working-directory: ${{ env.LOBSTERS_DIRECTORY }}
