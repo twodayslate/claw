@@ -739,6 +739,15 @@ private final class WebpageURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class PendingWebpageURLProtocol: URLProtocol {
+    static var onStart: ((URLRequest) -> Void)?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { Self.onStart?(request) }
+    override func stopLoading() {}
+}
+
 extension WebpageFetcherTests {
     @MainActor
     func testFeedPartialResultsPaginationAndRecovery() async throws {
@@ -1403,6 +1412,9 @@ extension WebpageFetcherTests {
         let html = "<ol class='comments'>" + row + other + "</ol>"
         let comments = try UserCommentParser.parse(html, pageURL: url, username: "test")
         XCTAssertEqual(comments.count, 1, "Replies by other people are not this user's activity")
+        for username in ["TEST", "TeSt"] {
+            XCTAssertEqual(try UserCommentParser.parse(html, pageURL: url, username: username), comments)
+        }
         let comment = try XCTUnwrap(comments.first)
         XCTAssertEqual(comment.id, "abc123")
         XCTAssertEqual(comment.storyTitle, "Story & discussion")
@@ -1414,6 +1426,45 @@ extension WebpageFetcherTests {
         let deleted = row.replacingOccurrences(of: "<p>Hello <em>reader</em></p>", with: "<p><span class='na'>[deleted]</span></p>")
         let deletedComment = try XCTUnwrap(UserCommentParser.parse("<ol class='comments'>" + deleted + "</ol>", pageURL: url, username: "test").first)
         XCTAssertTrue(deletedComment.html.contains("[deleted]"))
+    }
+
+    @MainActor
+    func testCancelledProfileActivityRequestsDoNotFail() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { PendingWebpageURLProtocol.onStart = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let comments = UserCommentFetcher(username: "test", pageLoader: loader)
+        let stories = UserStoryFetcher(username: "test", pageLoader: loader)
+        let activities: [() async throws -> Void] = [comments.loadIfEmpty, stories.loadIfEmpty]
+        for loadActivity in activities {
+            let started = expectation(description: "Activity request started")
+            PendingWebpageURLProtocol.onStart = { request in
+                XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.url?.host ?? ""))
+                started.fulfill()
+            }
+            let task = Task { try await loadActivity() }
+            await fulfillment(of: [started], timeout: 5)
+            task.cancel()
+            do {
+                try await task.value
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {
+                // UserView suppresses this when the segmented picker changes.
+            } catch {
+                XCTFail("Expected CancellationError, got \(error)")
+            }
+            XCTAssertFalse(comments.loadFailed)
+            XCTAssertFalse(stories.loadFailed)
+            XCTAssertFalse(comments.isLoading)
+            XCTAssertFalse(stories.isLoading)
+            XCTAssertFalse(comments.hasLoadedContent)
+            XCTAssertFalse(stories.hasLoadedContent)
+        }
+        XCTAssertTrue(comments.hasAttemptedLoad)
+        XCTAssertTrue(stories.hasAttemptedLoad)
     }
 
     @MainActor
@@ -1466,5 +1517,8 @@ extension WebpageFetcherTests {
         XCTAssertEqual(comments.items.count, 3)
         XCTAssertTrue(comments.items.allSatisfy { $0.storyTitle.hasPrefix("Claw Profile Story") })
         XCTAssertTrue(comments.items.allSatisfy { $0.html.contains("Profile comment") })
+        let uppercase = UserCommentFetcher(username: "TEST")
+        try await uppercase.loadIfEmpty()
+        XCTAssertEqual(uppercase.items, comments.items)
     }
 }

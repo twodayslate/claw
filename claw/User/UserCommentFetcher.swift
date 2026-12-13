@@ -18,7 +18,9 @@ enum UserCommentParser {
             let id = try element.attr("data-shortid")
             titles[id] = try element.select(".byline a[href^='/s/']").first()?.text()
         }
-        return try comments.filter { $0.commenting_user == username }.map { comment in
+        return try comments.filter {
+            $0.commenting_user.caseInsensitiveCompare(username) == .orderedSame
+        }.map { comment in
             guard let title = titles[comment.id], !title.isEmpty,
                   let url = UserProfileParser.webURL(comment.short_id_url, relativeTo: pageURL),
                   case .comment = LobstersLink(url: url, baseURL: pageURL) else {

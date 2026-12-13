@@ -266,6 +266,11 @@ final class LobstersPageLoader: @unchecked Sendable {
                 }
                 return result
             } catch {
+                let requestError = error as NSError
+                if Task.isCancelled || (requestError.domain == NSURLErrorDomain
+                    && requestError.code == NSURLErrorCancelled) {
+                    throw CancellationError()
+                }
                 let method = request.httpMethod?.uppercased() ?? "GET"
                 guard attempt < 2,
                       method == "GET" || method == "HEAD",
