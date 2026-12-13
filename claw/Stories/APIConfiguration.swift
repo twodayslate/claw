@@ -110,6 +110,10 @@ final class APIConfiguration: Sendable {
         url(path: "/~\(username)")
     }
 
+    func userCommentsURL(username: String) -> URL {
+        url(path: "/~\(username)/threads")
+    }
+
     func loginURL() -> URL {
         url(path: "/login")
     }

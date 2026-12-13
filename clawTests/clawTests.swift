@@ -961,6 +961,10 @@ class clawTests: XCTestCase {
     @MainActor
     func testClearingLiveContentRemovesModelsFromThePriorOrigin() {
         let story = NewestStory.placeholder
+        let comments = UserCommentFetcher(username: "alice")
+        comments.items = [UserComment(id: "oldcomment", storyTitle: "Old origin",
+            url: URL(string: "http://localhost:3000/c/oldcomment")!,
+            html: "<p>Old comment</p>", date: nil)]
         let tagFetcher = TagStoryFetcher(tags: ["test"])
         let storyFetcher = StoryFetcher("old01")
         let detail = Story(
@@ -992,6 +996,7 @@ class clawTests: XCTestCase {
         XCTAssertTrue(HottestFetcher.shared.items.isEmpty)
         XCTAssertTrue(NewestFetcher.shared.items.isEmpty)
         XCTAssertTrue(tagFetcher.items.isEmpty)
+        XCTAssertTrue(comments.items.isEmpty)
         XCTAssertNil(storyFetcher.story)
         XCTAssertTrue(StoryFetcher.cachedStories.isEmpty)
         XCTAssertTrue(TagStoryFetcher.cachedStories.isEmpty)

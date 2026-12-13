@@ -739,6 +739,27 @@ private final class WebpageURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class PendingWebpageURLProtocol: URLProtocol {
+    static var onStart: ((URLRequest) -> Void)?
+    static var onLoad: ((PendingWebpageURLProtocol) -> Void)?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.onStart?(request)
+        Self.onLoad?(self)
+    }
+    override func stopLoading() {}
+
+    func respond(with html: String) {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+            httpVersion: nil, headerFields: ["Content-Type": "text/html"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(html.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 extension WebpageFetcherTests {
     @MainActor
     func testFeedPartialResultsPaginationAndRecovery() async throws {
@@ -1358,5 +1379,280 @@ extension WebpageFetcherTests {
         XCTAssertEqual(requests.count, 2, "Pagination must resume from the refreshed cursor")
         XCTAssertEqual(fetcher.items.map(\.id), ["fresh", "next"])
         XCTAssertEqual(fetcher.page, 3)
+    }
+}
+
+extension WebpageFetcherTests {
+    func testProfilePublicFieldsAndAbsentOptionalValues() throws {
+        let url = URL(string: "http://localhost:3012/~test")!
+        let html = """
+        <section class="profile"><dl>
+          <dt>Status:</dt><dd>Active moderator</dd>
+          <dt>Stories Submitted</dt><dd><a href="/~test/stories">1,256</a>, most commonly tagged <a class="tag" href="/t/swift">swift</a></dd>
+          <dt>Comments Posted</dt><dd><a href="/~test/threads">84</a></dd>
+          <dt>Hats</dt><dd><ul><li><span class="hat"><span class="crown"><a href="/about">Claw creator</a></span></span></li><li><span class="hat"><span class="crown">Old role</span></span> doffed yesterday</li></ul></dd>
+          <dt>Mastodon</dt><dd><a href="https://example.com/@reader">@reader@example.com</a></dd>
+        </dl></section>
+        """
+        let details = try UserProfileParser.parse(html, pageURL: url)
+        XCTAssertEqual(details.status, "Active moderator")
+        XCTAssertEqual(details.storyCount, 1256)
+        XCTAssertEqual(details.commentCount, 84)
+        XCTAssertEqual(details.mostCommonTag, "swift")
+        XCTAssertEqual(details.hats.map(\.name), ["Claw creator", "Old role"])
+        XCTAssertEqual(details.hats.first?.url?.absoluteString, "http://localhost:3012/about")
+        XCTAssertEqual(details.hats.last?.isDoffed, true)
+        XCTAssertEqual(details.mastodonUsername, "@reader@example.com")
+        let minimal = try UserProfileParser.parse("<section class='profile'><dl><dt>Status</dt><dd>Deactivated</dd></dl></section>", pageURL: url)
+        XCTAssertNil(minimal.storyCount)
+        XCTAssertNil(minimal.commentCount)
+        XCTAssertTrue(minimal.hats.isEmpty)
+        XCTAssertThrowsError(try UserProfileParser.parse("<form>Login</form>", pageURL: url))
+    }
+
+    func testUserCommentFeedPreservesHTMLAndCommentDestinations() throws {
+        let url = URL(string: "http://localhost:3012/~test/threads")!
+        let row = """
+        <li class="comments_subtree"><div class="comment" data-shortid="abc123">
+          <div class="voters"><span class="upvoter">3</span></div>
+          <div class="byline"><a href="/~test">test</a><a href="/c/abc123"><time datetime="2026-12-13T09:58:26.000-06:00">now</time></a> | on: <a href="/s/story1/title">Story &amp; discussion</a></div>
+          <div class="comment_text"><p>Hello <em>reader</em></p></div>
+        </div><ol class="comments"></ol></li>
+        """
+        let other = row.replacingOccurrences(of: "abc123", with: "other1")
+            .replacingOccurrences(of: "href=\"/~test\">test", with: "href=\"/~other\">other")
+        let html = "<ol class='comments'>" + row + other + "</ol>"
+        let comments = try UserCommentParser.parse(html, pageURL: url, username: "test")
+        XCTAssertEqual(comments.count, 1, "Replies by other people are not this user's activity")
+        for username in ["TEST", "TeSt"] {
+            XCTAssertEqual(try UserCommentParser.parse(html, pageURL: url, username: username), comments)
+        }
+        let comment = try XCTUnwrap(comments.first)
+        XCTAssertEqual(comment.id, "abc123")
+        XCTAssertEqual(comment.storyTitle, "Story & discussion")
+        XCTAssertEqual(comment.html, "<p>Hello <em>reader</em></p>")
+        XCTAssertNotNil(comment.date)
+        XCTAssertTrue(try UserCommentParser.parse("<ol class='comments'></ol>", pageURL: url, username: "test").isEmpty)
+        XCTAssertThrowsError(try UserCommentParser.parse("<html>Login</html>", pageURL: url, username: "test"))
+        XCTAssertThrowsError(try UserCommentParser.parse(html.replacingOccurrences(of: "/s/story1/title", with: "/login"), pageURL: url, username: "test"))
+        let deleted = row.replacingOccurrences(of: "<p>Hello <em>reader</em></p>", with: "<p><span class='na'>[deleted]</span></p>")
+        let deletedComment = try XCTUnwrap(UserCommentParser.parse("<ol class='comments'>" + deleted + "</ol>", pageURL: url, username: "test").first)
+        XCTAssertTrue(deletedComment.html.contains("[deleted]"))
+    }
+
+    @MainActor
+    func testCancelledProfileActivityRequestsDoNotFail() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { PendingWebpageURLProtocol.onStart = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let comments = UserCommentFetcher(username: "test", pageLoader: loader)
+        let stories = UserStoryFetcher(username: "test", pageLoader: loader)
+        let activities: [() async throws -> Void] = [comments.loadIfEmpty, stories.loadIfEmpty]
+        for loadActivity in activities {
+            let started = expectation(description: "Activity request started")
+            PendingWebpageURLProtocol.onStart = { request in
+                XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.url?.host ?? ""))
+                started.fulfill()
+            }
+            let task = Task { try await loadActivity() }
+            await fulfillment(of: [started], timeout: 5)
+            task.cancel()
+            do {
+                try await task.value
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {
+                // UserView suppresses this when the segmented picker changes.
+            } catch {
+                XCTFail("Expected CancellationError, got \(error)")
+            }
+            XCTAssertFalse(comments.loadFailed)
+            XCTAssertFalse(stories.loadFailed)
+            XCTAssertFalse(comments.isLoading)
+            XCTAssertFalse(stories.isLoading)
+            XCTAssertFalse(comments.hasLoadedContent)
+            XCTAssertFalse(stories.hasLoadedContent)
+        }
+        XCTAssertTrue(comments.hasAttemptedLoad)
+        XCTAssertTrue(stories.hasAttemptedLoad)
+    }
+
+    @MainActor
+    func testUserCommentsCacheRefreshAndFailureRecovery() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let comments = UserCommentFetcher(username: "test", pageLoader: loader)
+        var requests = 0
+        var fail = false
+        WebpageURLProtocol.requestHandler = { request in
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.url?.host ?? ""))
+            XCTAssertEqual(request.url?.path, "/~test/threads")
+            requests += 1
+            if fail { throw URLError(.badURL) }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data("<ol class='comments'></ol>".utf8))
+        }
+        try await comments.loadIfEmpty()
+        try await comments.loadIfEmpty()
+        XCTAssertEqual(requests, 1)
+        fail = true
+        do { try await comments.reload(); XCTFail("Expected failed refresh") } catch {}
+        XCTAssertTrue(comments.loadFailed)
+        fail = false
+        let requestsAfterFailure = requests
+        try await comments.reload()
+        XCTAssertFalse(comments.loadFailed)
+        XCTAssertTrue(comments.hasLoadedContent)
+        XCTAssertEqual(requests, requestsAfterFailure + 1)
+    }
+
+    @MainActor
+    func testProfileCommentsRemainAvailableDuringActionRefreshes() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let comments = UserCommentFetcher(username: "test", pageLoader: loader)
+        var html = profileSessionCommentHTML("Original comment")
+        var fail = false
+        WebpageURLProtocol.requestHandler = { request in
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.url?.host ?? ""))
+            if fail { throw URLError(.badURL) }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200,
+                httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+        }
+        try await comments.loadIfEmpty()
+        let originalRows = comments.items
+        var refreshed = expectation(description: "Successful action refresh")
+        let refresher = LobstersContentRefresher(refreshLiveContent: {
+            await UserCommentFetcher.reloadLiveFetchers()
+            refreshed.fulfill()
+        })
+        html = profileSessionCommentHTML("Updated comment")
+        refresher.invalidate(reloadWidgets: false)
+        XCTAssertEqual(comments.items, originalRows, "Keep navigation rows until refreshed content arrives")
+        await fulfillment(of: [refreshed], timeout: 5)
+        XCTAssertEqual(comments.items.map(\.html), ["<p>Updated comment</p>"])
+
+        refreshed = expectation(description: "Failed action refresh")
+        let refreshedRows = comments.items
+        fail = true
+        refresher.invalidate(reloadWidgets: false)
+        XCTAssertEqual(comments.items, refreshedRows)
+        await fulfillment(of: [refreshed], timeout: 5)
+        XCTAssertTrue(comments.loadFailed)
+        XCTAssertEqual(comments.items, refreshedRows, "A failed routine refresh must preserve navigation")
+    }
+
+    @MainActor
+    func testProfileCommentsClearImmediatelyAndRecoverAfterFailedSessionRefresh() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let comments = UserCommentFetcher(username: "test", pageLoader: loader)
+        let unvisited = UserCommentFetcher(username: "unvisited", pageLoader: loader)
+        var fail = false
+        var html = profileSessionCommentHTML("Moderator-only comment")
+        WebpageURLProtocol.requestHandler = { request in
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.url?.host ?? ""))
+            XCTAssertEqual(request.url?.path, "/~test/threads", "Unvisited profiles must not load")
+            if fail { throw URLError(.badURL) }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200,
+                httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+        }
+        try await comments.loadIfEmpty()
+        XCTAssertTrue(try XCTUnwrap(comments.items.first).html.contains("Moderator-only"))
+
+        var refreshed = expectation(description: "Failed signed-out refresh")
+        let refresher = LobstersContentRefresher(refreshLiveContent: {
+            await UserCommentFetcher.reloadLiveFetchers()
+            refreshed.fulfill()
+        })
+        fail = true
+        refresher.invalidate(reloadWidgets: false, authenticationChanged: true)
+        XCTAssertTrue(comments.items.isEmpty, "Clear restricted rows before awaiting the network")
+        XCTAssertFalse(comments.hasLoadedContent)
+        await fulfillment(of: [refreshed], timeout: 5)
+        XCTAssertTrue(comments.loadFailed)
+        XCTAssertTrue(comments.items.isEmpty, "A failed refresh cannot restore the old account's rows")
+
+        refreshed = expectation(description: "Recovered signed-out refresh")
+        fail = false
+        html = profileSessionCommentHTML("Public comment")
+        refresher.invalidate(reloadWidgets: false)
+        await fulfillment(of: [refreshed], timeout: 5)
+        XCTAssertFalse(comments.loadFailed)
+        XCTAssertTrue(comments.hasLoadedContent)
+        XCTAssertEqual(comments.items.map(\.html), ["<p>Public comment</p>"])
+        XCTAssertFalse(unvisited.hasAttemptedLoad)
+    }
+
+    @MainActor
+    func testProfileCommentsRejectAuthenticatedResponseAfterInvalidation() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { PendingWebpageURLProtocol.onLoad = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let comments = UserCommentFetcher(username: "test", pageLoader: loader)
+        let started = expectation(description: "Authenticated request started")
+        var pending: PendingWebpageURLProtocol?
+        PendingWebpageURLProtocol.onLoad = { request in
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.request.url?.host ?? ""))
+            pending = request
+            started.fulfill()
+        }
+        let load = Task { try await comments.loadIfEmpty() }
+        await fulfillment(of: [started], timeout: 5)
+        let refresher = LobstersContentRefresher(refreshLiveContent: {})
+        refresher.invalidate(reloadWidgets: false, authenticationChanged: true)
+        try XCTUnwrap(pending).respond(with: profileSessionCommentHTML("Late moderator-only comment"))
+        try await load.value
+        XCTAssertTrue(comments.items.isEmpty)
+        XCTAssertFalse(comments.hasLoadedContent)
+        XCTAssertFalse(comments.isLoading)
+    }
+
+    private func profileSessionCommentHTML(_ body: String) -> String {
+        """
+        <ol class="comments"><li class="comments_subtree"><div class="comment" data-shortid="cached">
+          <div class="byline"><a href="/~test">test</a><a href="/c/cached"><time datetime="2026-12-13T09:58:26Z">now</time></a> | on: <a href="/s/story1/title">Story</a></div>
+          <div class="comment_text"><p>\(body)</p></div>
+        </div><ol class="comments"></ol></li></ol>
+        """
+    }
+
+    @MainActor
+    func testLocalExpandedUserProfileAndComments() async throws {
+        guard ProcessInfo.processInfo.environment["RUN_PROFILE_FIELDS_TESTS"] == "1" else {
+            throw XCTSkip("Requires the disposable profile fixture")
+        }
+        guard ["localhost", "127.0.0.1"].contains(APIConfiguration.shared.baseURL.host ?? "") else {
+            throw XCTSkip("Profile integration checks require a loopback server")
+        }
+        let user = try await UserFetcher("test").load()
+        XCTAssertTrue(user.homepage?.hasSuffix("/about") == true)
+        XCTAssertEqual(user.profile?.hats.first?.name, "Claw creator")
+        XCTAssertGreaterThanOrEqual(user.profile?.storyCount ?? 0, 3)
+        XCTAssertEqual(user.profile?.commentCount, 3)
+        let comments = UserCommentFetcher(username: "test")
+        try await comments.loadIfEmpty()
+        XCTAssertEqual(comments.items.count, 3)
+        XCTAssertTrue(comments.items.allSatisfy { $0.storyTitle.hasPrefix("Claw Profile Story") })
+        XCTAssertTrue(comments.items.allSatisfy { $0.html.contains("Profile comment") })
+        let uppercase = UserCommentFetcher(username: "TEST")
+        try await uppercase.loadIfEmpty()
+        XCTAssertEqual(uppercase.items, comments.items)
     }
 }

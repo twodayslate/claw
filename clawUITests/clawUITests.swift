@@ -789,7 +789,7 @@ class clawUITests: XCTestCase {
         }
     }
 
-    private func signInToLocalLobstersIfNeeded(_ app: XCUIApplication) {
+    private func signInToLocalLobstersIfNeeded(_ app: XCUIApplication, username: String = "test") {
         selectTab("Settings", in: app)
 
         let signedInControl = app.buttons["Submit a Story"]
@@ -801,7 +801,9 @@ class clawUITests: XCTestCase {
         }
 
         if signedInControl.exists {
-            return
+            if app.staticTexts["Signed in as \(username)"].exists { return }
+            app.buttons["Sign Out"].tap()
+            XCTAssertTrue(signInButton.waitForExistence(timeout: 20))
         }
 
         XCTAssertTrue(
@@ -822,7 +824,7 @@ class clawUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(usernameField.waitForExistence(timeout: 15))
         usernameField.tap()
-        usernameField.typeText("test")
+        usernameField.typeText(username)
 
         let passwordField = webView.secureTextFields.firstMatch
         XCTAssertTrue(passwordField.waitForExistence(timeout: 5))
@@ -841,10 +843,10 @@ class clawUITests: XCTestCase {
 
     private func selectTab(_ label: String, in app: XCUIApplication) {
         // The iPhone Duo's side tab rail lives outside the tab bar.
-        let tabBarDestination = app.tabBars.buttons[label]
+        let tabBarDestination = app.tabBars.buttons[label].firstMatch
         let destination = tabBarDestination.exists
             ? tabBarDestination
-            : app.buttons[label]
+            : app.buttons[label].firstMatch
         if !destination.exists {
             // iOS 26 collapses the tab bar after the Settings form scrolls.
             // Pressing the selected compact tab expands the other choices.
@@ -941,5 +943,219 @@ class clawUITests: XCTestCase {
         for _ in 0..<8 where !element.isHittable {
             container.swipeUp()
         }
+    }
+}
+
+extension clawUITests {
+    func testProfileDiscussionStaysOpenAfterVoting() throws {
+        guard ProcessInfo.processInfo.environment["RUN_PROFILE_FIELDS_TESTS"] == "1" else {
+            throw XCTSkip("Requires the disposable profile fixture")
+        }
+        let base = try localBaseURL()
+        let app = configuredApplication()
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app, username: "profile_moderator")
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~profile_moderator")))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        let scrollView = app.scrollViews.firstMatch
+        let picker = app.segmentedControls["user-activity-picker"]
+        scroll(scrollView, untilHittable: picker)
+        picker.buttons["Comments"].tap()
+        let comment = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "profile-comment-")
+        ).firstMatch
+        scroll(scrollView, untilHittable: comment)
+        XCTAssertTrue(comment.waitForExistence(timeout: 20))
+        comment.tap()
+        let viewAll = app.buttons["View all comments"]
+        XCTAssertTrue(viewAll.waitForExistence(timeout: 20))
+        viewAll.tap()
+        let firstVote = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "story-vote-")
+        ).firstMatch
+        XCTAssertTrue(firstVote.waitForExistence(timeout: 20))
+        let vote = app.buttons[firstVote.identifier]
+        let originalLabel = vote.label
+        let changedLabel = originalLabel == "Upvote" ? "Remove upvote" : "Upvote"
+        captureProfile("Discussion before vote", app: app)
+        vote.tap()
+        waitForLabel(changedLabel, on: vote)
+        assertDiscussionRemainsOpen(vote)
+        captureProfile("Discussion after vote refresh", app: app)
+        guard vote.exists else { return }
+        // Restore the fixture's vote and cover the reverse action too.
+        vote.tap()
+        waitForLabel(originalLabel, on: vote)
+        assertDiscussionRemainsOpen(vote)
+    }
+
+    private func assertDiscussionRemainsOpen(_ vote: XCUIElement) {
+        let popped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !vote.exists
+        }, object: nil)
+        popped.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [popped], timeout: 5), .completed,
+                       "Refreshing profile comments must keep the discussion open")
+    }
+
+    func testProfileSignOutRemovesModeratorOnlyComments() throws {
+        guard ProcessInfo.processInfo.environment["RUN_PROFILE_FIELDS_TESTS"] == "1" else {
+            throw XCTSkip("Requires the disposable profile fixture")
+        }
+        let base = try localBaseURL()
+        let app = configuredApplication()
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app, username: "profile_moderator")
+        // The link presents a profile independently of the Settings account row.
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~profile_moderator")))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Active moderator"))
+            .firstMatch.waitForExistence(timeout: 20))
+        let scrollView = app.scrollViews.firstMatch
+        let picker = app.segmentedControls["user-activity-picker"]
+        scroll(scrollView, untilHittable: picker)
+        picker.buttons["Comments"].tap()
+        let privateText = app.staticTexts["Moderator-only profile comment for sign-out."]
+        scroll(scrollView, untilHittable: privateText)
+        XCTAssertTrue(privateText.waitForExistence(timeout: 15))
+        let publicText = app.staticTexts["Public profile comment for sign-out."]
+        scroll(scrollView, untilHittable: publicText)
+        XCTAssertTrue(privateText.isHittable, "Both comment bodies must be visible before sign-out")
+        captureProfile("Moderator comment before sign-out", app: app)
+
+        let actions = app.buttons["user-profile-actions"]
+        actions.tap()
+        let signOut = app.buttons["user-profile-sign-out"]
+        XCTAssertTrue(signOut.waitForExistence(timeout: 5))
+        signOut.tap()
+        actions.tap()
+        XCTAssertTrue(signOut.waitForNonExistence(timeout: 20))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
+        XCTAssertTrue(app.staticTexts["user-profile-name"].exists, "The profile must remain open")
+        XCTAssertTrue(publicText.waitForExistence(timeout: 15))
+        captureProfile("Profile comments after sign-out", app: app)
+        XCTAssertTrue(privateText.waitForNonExistence(timeout: 8),
+                      "Signing out must remove moderator-only comment bodies")
+    }
+
+    func testProfileSharingAndSignOut() throws {
+        guard ProcessInfo.processInfo.environment["RUN_PROFILE_FIELDS_TESTS"] == "1" else {
+            throw XCTSkip("Requires the disposable profile fixture")
+        }
+        let base = try localBaseURL()
+        guard ["localhost", "127.0.0.1"].contains(base.host) else {
+            throw XCTSkip("Profile actions must use the local Lobsters server")
+        }
+        let app = configuredApplication()
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        app.buttons["lobsters-account-profile"].tap()
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        captureProfile("After - Own profile", app: app)
+
+        let actions = app.buttons["user-profile-actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.tap()
+        XCTAssertTrue(app.buttons["user-profile-sign-out"].waitForExistence(timeout: 5))
+        captureProfile("After - Own profile actions", app: app)
+        try copyProfileURL(in: app, expected: URL(string: "/~test", relativeTo: base)!.absoluteURL)
+
+        let inviter = app.buttons["Invited by System"]
+        scroll(app.scrollViews.firstMatch, untilHittable: inviter)
+        inviter.tap()
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        captureProfile("After - Other profile", app: app)
+        actions.tap()
+        XCTAssertTrue(app.buttons["user-profile-share"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["user-profile-sign-out"].exists)
+        captureProfile("After - Other profile actions", app: app)
+        try copyProfileURL(in: app, expected: URL(string: "/~System", relativeTo: base)!.absoluteURL)
+
+        app.navigationBars.buttons["test"].tap()
+        XCTAssertTrue(app.navigationBars["test"].waitForExistence(timeout: 5))
+        actions.tap()
+        app.buttons["user-profile-sign-out"].tap()
+        app.navigationBars.buttons["Settings"].tap()
+        XCTAssertTrue(app.buttons["Sign In to Lobsters"].waitForExistence(timeout: 20))
+        // Successful sign-out removes the account-only action while keeping
+        // the public profile available to share.
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~test")))
+        XCTAssertTrue(actions.waitForExistence(timeout: 10))
+        actions.tap()
+        XCTAssertTrue(app.buttons["user-profile-share"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["user-profile-sign-out"].exists)
+        captureProfile("After - Signed-out profile actions", app: app)
+    }
+
+    private func copyProfileURL(in app: XCUIApplication, expected: URL) throws {
+        app.buttons["user-profile-share"].tap()
+        let copy = app.cells.matching(NSPredicate(format: "label == 'Copy'")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 10), app.debugDescription)
+        let username = String(expected.lastPathComponent.dropFirst())
+        XCTAssertEqual(app.otherElements["LP.CaptionBar.TopCaption"].label, username)
+        XCTAssertEqual(app.otherElements["LP.CaptionBar.BottomCaption"].label, expected.host)
+        captureProfile("After - Share \(username) profile URL", app: app)
+        copy.tap()
+    }
+
+    func testExpandedProfileActivity() throws {
+        guard ProcessInfo.processInfo.environment["RUN_PROFILE_FIELDS_TESTS"] == "1" else {
+            throw XCTSkip("Requires the disposable profile fixture")
+        }
+        let app = configuredApplication()
+        let base = try localBaseURL()
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
+        app.launch()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if springboard.buttons["Open"].waitForExistence(timeout: 2) { springboard.buttons["Open"].tap() }
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~test")))
+        if springboard.buttons["Open"].waitForExistence(timeout: 2) { springboard.buttons["Open"].tap() }
+        let name = app.staticTexts["user-profile-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        captureProfile("After - Profile details", app: app)
+        let scrollView = app.scrollViews.firstMatch
+        let picker = app.segmentedControls["user-activity-picker"]
+        scroll(scrollView, untilHittable: picker)
+        XCTAssertTrue(picker.isHittable)
+        XCTAssertTrue(app.buttons["Claw creator"].exists)
+        picker.buttons["Comments"].tap()
+        let comment = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "profile-comment-")).firstMatch
+        scroll(scrollView, untilHittable: comment)
+        XCTAssertTrue(comment.waitForExistence(timeout: 20))
+        revealProfileActivity(in: scrollView)
+        captureProfile("After - Comments", app: app)
+        scrollView.swipeDown()
+        scroll(scrollView, untilHittable: picker)
+        picker.buttons["Stories"].tap()
+        let story = app.staticTexts["Claw Profile Story 3"].firstMatch
+        scroll(scrollView, untilHittable: story)
+        XCTAssertTrue(story.waitForExistence(timeout: 10))
+        revealProfileActivity(in: scrollView)
+        captureProfile("After - Stories", app: app)
+        scrollView.swipeDown()
+        scroll(scrollView, untilHittable: picker)
+        picker.buttons["Comments"].tap()
+        scroll(scrollView, untilHittable: comment)
+        comment.tap()
+        XCTAssertTrue(app.buttons["View all comments"].waitForExistence(timeout: 20))
+        captureProfile("After - Comment discussion", app: app)
+    }
+
+    private func revealProfileActivity(in scrollView: XCUIElement) {
+        scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).press(
+            forDuration: 0.1,
+            thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        )
+    }
+
+    private func captureProfile(_ name: String, app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

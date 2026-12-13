@@ -964,7 +964,7 @@ final class LobstersSession: ObservableObject {
         coordinatedAuthenticationUsername = nil
         if previousUsername != username || needsAuthenticatedContentRefresh {
             needsAuthenticatedContentRefresh = false
-            contentRefresher.invalidate()
+            contentRefresher.invalidate(authenticationChanged: true)
             // Install authenticated controls before exposing signed-in actions.
             // This retains the story WebView and refreshes its existing document.
             storyWebClient.reloadIfNeeded()
@@ -1054,7 +1054,7 @@ final class LobstersSession: ObservableObject {
             coordinatedAuthenticationUsername = nil
             if previousUsername != username || needsAuthenticatedContentRefresh {
                 needsAuthenticatedContentRefresh = false
-                contentRefresher.invalidate()
+                contentRefresher.invalidate(authenticationChanged: true)
                 // The shared data store now has the authenticated cookie, but a
                 // retained story document may still contain anonymous controls.
                 storyWebClient.reloadIfNeeded()
@@ -1154,7 +1154,7 @@ final class LobstersSession: ObservableObject {
         }
 
         await coordinator.didSignOut(source: self)
-        contentRefresher.invalidate(reloadWidgets: reloadWidgets)
+        contentRefresher.invalidate(reloadWidgets: reloadWidgets, authenticationChanged: true)
         if let credentialError {
             throw credentialError
         }

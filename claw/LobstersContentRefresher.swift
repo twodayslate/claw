@@ -13,6 +13,7 @@ final class LobstersContentRefresher {
 
     init(refreshLiveContent: (() async -> Void)? = nil) {
         self.refreshLiveContent = refreshLiveContent ?? {
+            await UserCommentFetcher.reloadLiveFetchers()
             await Self.refreshHottest()
             await Self.refreshNewest()
             await StoryFetcher.reloadLiveFetchers()
@@ -22,11 +23,17 @@ final class LobstersContentRefresher {
 
     func invalidate(
         reloadWidgets: Bool = true,
-        clearingLiveContent: Bool = false
+        clearingLiveContent: Bool = false,
+        authenticationChanged: Bool = false
     ) {
         if clearingLiveContent {
             Self.clearLiveContent()
         } else {
+            // Ordinary action refreshes retain the rows owning active navigation.
+            // Authentication changes must discard restricted bodies immediately.
+            if authenticationChanged {
+                UserCommentFetcher.invalidateLiveContent()
+            }
             StoryFetcher.cachedStories.removeAll()
             TagStoryFetcher.cachedStories.removeAll()
         }
@@ -53,6 +60,7 @@ final class LobstersContentRefresher {
     }
 
     static func clearLiveContent() {
+        UserCommentFetcher.invalidateLiveContent()
         HottestFetcher.shared.invalidateContent()
         NewestFetcher.shared.invalidateContent()
         StoryFetcher.invalidateLiveContent()
