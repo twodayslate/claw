@@ -159,28 +159,50 @@ jobs:
             'any(.runtimes[]; .isAvailable and .identifier == $id)' >/dev/null; then
             xcodebuild -downloadPlatform iOS -buildVersion "$SIMULATOR_OS"
           fi
-          # Device-specific runtimes can share the same iOS version. Cache the
-          # standard runtime by build and collapse duplicate registrations.
+          # Device-specific runtimes can share the same iOS version. Select
+          # the standard image and collapse duplicate registrations.
           runtime_build="$(xcrun simctl list runtimes --json | jq -er --arg id "$runtime_id" \
             '[.runtimes[] | select(.isAvailable and .identifier == $id) | .buildversion] | unique | if length == 1 then .[0] else error("Expected one iOS runtime build") end')"
+          echo "Using simulator runtime $runtime_id ($runtime_build)."
           echo "runtime=$runtime_id" >> "$GITHUB_OUTPUT"
-          echo "build=$runtime_build" >> "$GITHUB_OUTPUT"
           xcodebuild -version
           xcodebuild -showsdks
 
-      # Tests run serially on one disposable clone. Apply SimSlim only to
-      # that clone, since a host-wide watcher would affect other jobs.
-      - name: Boot isolated simulator with SimSlim
+      - name: Install SimSlim
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          simslim_directory="$(mktemp -d "$RUNNER_TEMP/claw-simslim.XXXXXX")"
+          archive="$simslim_directory/simslim.tar.gz"
+          curl --fail --location --retry 3 \
+            --output "$archive" \
+            https://github.com/MobAI-App/simslim/releases/download/v0.16.0/simslim-v0.16.0-macos-arm64.tar.gz
+          echo "3624ae9ed9fe22f9ad74f50ef29d37ed90f7e99eaf49b4c9e62c7b19ac0d72ad  $archive" | shasum -a 256 --check
+          tar -xzf "$archive" -C "$simslim_directory" simslim
+          chmod +x "$simslim_directory/simslim"
+          "$simslim_directory/simslim" version
+          echo "$simslim_directory" >> "$GITHUB_PATH"
+
+      # Record ownership before boot so cleanup also runs if SimSlim fails or
+      # setup is cancelled. No cached template or additional clone is created.
+      - name: Create isolated simulator
         id: simulator
-        uses: MobAI-App/mobai-ci@8644277b672d6e2579dcb871abc0274687dc117a # v1
-        with:
-          version: "0.20.1"
-          boot-sim: "true"
-          sim-device-type: ${{ env.SIMULATOR_MODEL }}
-          sim-runtime: ${{ steps.xcode.outputs.runtime }}
-          sim-cache-key: ${{ steps.xcode.outputs.build }}
-          sim-slim: .ci/harness/.ci/simslim-ci.json
-          decision-cache: "false"
+        shell: bash
+        run: |
+          device_type="$(xcrun simctl list devicetypes --json | jq -er --arg model "$SIMULATOR_MODEL" \
+            '[.devicetypes[] | select(.name == $model) | .identifier] | unique | if length == 1 then .[0] else error("Expected one device type") end')"
+          simulator_id="$(xcrun simctl create "Claw CI $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.name }}" \
+            "$device_type" '${{ steps.xcode.outputs.runtime }}')"
+          echo "sim-udid=$simulator_id" >> "$GITHUB_OUTPUT"
+
+      # Tests run serially on this job's device. A host-wide SimSlim watcher
+      # would also affect simulators belonging to other jobs.
+      - name: Boot isolated simulator with SimSlim
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          simslim on '${{ steps.simulator.outputs.sim-udid }}' \
+            --profile .ci/harness/.ci/simslim-ci.json
 
       - name: Verify simulator StoreKit service
         timeout-minutes: 6
