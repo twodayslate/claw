@@ -29,6 +29,7 @@ struct UserView: View {
 
     private enum Layout {
         static let profileAvatarSize: CGFloat = 100
+        static let profileAvatarPadding: CGFloat = 16
         static let titleAvatarSize: CGFloat = 28
         static let titleAvatarSpacing: CGFloat = 8
     }
@@ -72,7 +73,7 @@ struct UserView: View {
                             .accessibilityHidden(true)
                         Spacer()
                     }
-                    .padding(.vertical)
+                    .padding(.vertical, Layout.profileAvatarPadding)
 
                     if let karma = user.karma {
                         HStack {
@@ -212,12 +213,11 @@ struct UserView: View {
             avatarScrollOffset = offset
         }
         .navigationBarTitle(self.username ?? "")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if self.user != nil {
                 ToolbarItem(placement: .principal) {
-                    HStack(
-                        spacing: Layout.titleAvatarSpacing * avatarCollapseProgress
-                    ) {
+                    HStack(spacing: 0) {
                         Color.clear
                             .frame(
                                 width: Layout.titleAvatarSize,
@@ -228,12 +228,22 @@ struct UserView: View {
                             } action: { frame in
                                 titleAvatarFrame = frame
                             }
-                            .frame(width: Layout.titleAvatarSize * avatarCollapseProgress)
+                            .padding(.trailing, Layout.titleAvatarSpacing)
+                            .frame(
+                                width: (Layout.titleAvatarSize + Layout.titleAvatarSpacing)
+                                    * avatarTitleProgress,
+                                alignment: .trailing
+                            )
                             .accessibilityHidden(true)
 
                         Text(self.username ?? "")
                             .font(style: .headline)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("user-profile-name")
                     }
+                    // Match the title group to the avatar's absolute coordinates,
+                    // including when UIKit mirrors the surrounding navigation bar.
+                    .environment(\.layoutDirection, .leftToRight)
                 }
             }
         }
@@ -243,8 +253,11 @@ struct UserView: View {
                     user: user,
                     sourceAnchor: sourceAnchor,
                     destinationFrame: titleAvatarFrame,
-                    progress: avatarCollapseProgress
+                    progress: avatarCollapseProgress,
+                    horizontalProgress: avatarHorizontalProgress,
+                    scrollOffset: avatarScrollOffset
                 )
+                .environment(\.layoutDirection, .leftToRight)
             }
         }
         .onReceive(didReselect) { _ in
@@ -306,6 +319,24 @@ struct UserView: View {
         )
         return min(max(avatarScrollOffset / collapseDistance, 0), 1)
     }
+
+    private var avatarHorizontalProgress: CGFloat {
+        // Make room beside the username before the avatar reaches the bar.
+        min(avatarCollapseProgress * 3, 1)
+    }
+
+    private var avatarTitleProgress: CGFloat {
+        guard let initialAvatarFrame, let titleAvatarFrame else {
+            return 0
+        }
+
+        let verticalTravel = initialAvatarFrame.minY - titleAvatarFrame.minY
+        let distanceIntoBar = verticalTravel * avatarCollapseProgress
+            - Layout.profileAvatarPadding
+        // Keep the username centered until the avatar crosses the header padding
+        // into the bar, then make room before it reaches the other controls.
+        return min(max(distanceIntoBar / (Layout.titleAvatarSize / 2), 0), 1)
+    }
 }
 
 private struct UserAvatarPortal: View {
@@ -313,6 +344,8 @@ private struct UserAvatarPortal: View {
     let sourceAnchor: Anchor<CGRect>?
     let destinationFrame: CGRect?
     let progress: CGFloat
+    let horizontalProgress: CGFloat
+    let scrollOffset: CGFloat
 
     var body: some View {
         GeometryReader { geometry in
@@ -326,7 +359,11 @@ private struct UserAvatarPortal: View {
     }
 
     private func avatarFrame(in geometry: GeometryProxy) -> CGRect? {
-        let source = sourceAnchor.map { geometry[$0] }
+        // Interpolate from the header's resting position. The anchor already
+        // moves with scrolling, so using it directly moves the avatar twice.
+        let source = sourceAnchor.map {
+            geometry[$0].offsetBy(dx: 0, dy: max(scrollOffset, 0))
+        }
         let destination = destinationFrame.map { frame in
             let globalFrame = geometry.frame(in: .global)
             return frame.offsetBy(
@@ -354,12 +391,19 @@ private struct UserAvatarPortal: View {
         progress: CGFloat
     ) -> CGRect {
         let progress = min(max(progress, 0), 1)
+        let width = source.width + ((destination.width - source.width) * progress)
+        let height = source.height + ((destination.height - source.height) * progress)
+        // Align the edge nearest the username early. Interpolating centers lets
+        // the still-large avatar cover the text as it enters the navigation bar.
+        let trailingEdge = source.maxX
+            + ((destination.maxX - source.maxX) * horizontalProgress)
+        let x = trailingEdge - width
 
         return CGRect(
-            x: source.minX + ((destination.minX - source.minX) * progress),
-            y: source.minY + ((destination.minY - source.minY) * progress),
-            width: source.width + ((destination.width - source.width) * progress),
-            height: source.height + ((destination.height - source.height) * progress)
+            x: x,
+            y: source.midY + ((destination.midY - source.midY) * progress) - height / 2,
+            width: width,
+            height: height
         )
     }
 }
