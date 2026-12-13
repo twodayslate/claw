@@ -23,12 +23,17 @@ final class LobstersContentRefresher {
 
     func invalidate(
         reloadWidgets: Bool = true,
-        clearingLiveContent: Bool = false
+        clearingLiveContent: Bool = false,
+        authenticationChanged: Bool = false
     ) {
         if clearingLiveContent {
             Self.clearLiveContent()
         } else {
-            UserCommentFetcher.invalidateLiveContent()
+            // Ordinary action refreshes retain the rows owning active navigation.
+            // Authentication changes must discard restricted bodies immediately.
+            if authenticationChanged {
+                UserCommentFetcher.invalidateLiveContent()
+            }
             StoryFetcher.cachedStories.removeAll()
             TagStoryFetcher.cachedStories.removeAll()
         }

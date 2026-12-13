@@ -947,6 +947,58 @@ class clawUITests: XCTestCase {
 }
 
 extension clawUITests {
+    func testProfileDiscussionStaysOpenAfterVoting() throws {
+        guard ProcessInfo.processInfo.environment["RUN_PROFILE_FIELDS_TESTS"] == "1" else {
+            throw XCTSkip("Requires the disposable profile fixture")
+        }
+        let base = try localBaseURL()
+        let app = configuredApplication()
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app, username: "profile_moderator")
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~profile_moderator")))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        let scrollView = app.scrollViews.firstMatch
+        let picker = app.segmentedControls["user-activity-picker"]
+        scroll(scrollView, untilHittable: picker)
+        picker.buttons["Comments"].tap()
+        let comment = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "profile-comment-")
+        ).firstMatch
+        scroll(scrollView, untilHittable: comment)
+        XCTAssertTrue(comment.waitForExistence(timeout: 20))
+        comment.tap()
+        let viewAll = app.buttons["View all comments"]
+        XCTAssertTrue(viewAll.waitForExistence(timeout: 20))
+        viewAll.tap()
+        let firstVote = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "story-vote-")
+        ).firstMatch
+        XCTAssertTrue(firstVote.waitForExistence(timeout: 20))
+        let vote = app.buttons[firstVote.identifier]
+        let originalLabel = vote.label
+        let changedLabel = originalLabel == "Upvote" ? "Remove upvote" : "Upvote"
+        captureProfile("Discussion before vote", app: app)
+        vote.tap()
+        waitForLabel(changedLabel, on: vote)
+        assertDiscussionRemainsOpen(vote)
+        captureProfile("Discussion after vote refresh", app: app)
+        guard vote.exists else { return }
+        // Restore the fixture's vote and cover the reverse action too.
+        vote.tap()
+        waitForLabel(originalLabel, on: vote)
+        assertDiscussionRemainsOpen(vote)
+    }
+
+    private func assertDiscussionRemainsOpen(_ vote: XCUIElement) {
+        let popped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !vote.exists
+        }, object: nil)
+        popped.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [popped], timeout: 5), .completed,
+                       "Refreshing profile comments must keep the discussion open")
+    }
+
     func testProfileSignOutRemovesModeratorOnlyComments() throws {
         guard ProcessInfo.processInfo.environment["RUN_PROFILE_FIELDS_TESTS"] == "1" else {
             throw XCTSkip("Requires the disposable profile fixture")

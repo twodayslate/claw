@@ -1512,6 +1512,46 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testProfileCommentsRemainAvailableDuringActionRefreshes() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let comments = UserCommentFetcher(username: "test", pageLoader: loader)
+        var html = profileSessionCommentHTML("Original comment")
+        var fail = false
+        WebpageURLProtocol.requestHandler = { request in
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.url?.host ?? ""))
+            if fail { throw URLError(.badURL) }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200,
+                httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+        }
+        try await comments.loadIfEmpty()
+        let originalRows = comments.items
+        var refreshed = expectation(description: "Successful action refresh")
+        let refresher = LobstersContentRefresher(refreshLiveContent: {
+            await UserCommentFetcher.reloadLiveFetchers()
+            refreshed.fulfill()
+        })
+        html = profileSessionCommentHTML("Updated comment")
+        refresher.invalidate(reloadWidgets: false)
+        XCTAssertEqual(comments.items, originalRows, "Keep navigation rows until refreshed content arrives")
+        await fulfillment(of: [refreshed], timeout: 5)
+        XCTAssertEqual(comments.items.map(\.html), ["<p>Updated comment</p>"])
+
+        refreshed = expectation(description: "Failed action refresh")
+        let refreshedRows = comments.items
+        fail = true
+        refresher.invalidate(reloadWidgets: false)
+        XCTAssertEqual(comments.items, refreshedRows)
+        await fulfillment(of: [refreshed], timeout: 5)
+        XCTAssertTrue(comments.loadFailed)
+        XCTAssertEqual(comments.items, refreshedRows, "A failed routine refresh must preserve navigation")
+    }
+
+    @MainActor
     func testProfileCommentsClearImmediatelyAndRecoverAfterFailedSessionRefresh() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WebpageURLProtocol.self]
@@ -1539,7 +1579,7 @@ extension WebpageFetcherTests {
             refreshed.fulfill()
         })
         fail = true
-        refresher.invalidate(reloadWidgets: false)
+        refresher.invalidate(reloadWidgets: false, authenticationChanged: true)
         XCTAssertTrue(comments.items.isEmpty, "Clear restricted rows before awaiting the network")
         XCTAssertFalse(comments.hasLoadedContent)
         await fulfillment(of: [refreshed], timeout: 5)
@@ -1576,7 +1616,7 @@ extension WebpageFetcherTests {
         let load = Task { try await comments.loadIfEmpty() }
         await fulfillment(of: [started], timeout: 5)
         let refresher = LobstersContentRefresher(refreshLiveContent: {})
-        refresher.invalidate(reloadWidgets: false)
+        refresher.invalidate(reloadWidgets: false, authenticationChanged: true)
         try XCTUnwrap(pending).respond(with: profileSessionCommentHTML("Late moderator-only comment"))
         try await load.value
         XCTAssertTrue(comments.items.isEmpty)
