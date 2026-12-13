@@ -96,7 +96,7 @@ struct StoryHTMLParser {
         }.value
     }
 
-    private static func parseComments(document: Document, pageURL: URL) throws -> [Comment] {
+    static func parseComments(document: Document, pageURL: URL) throws -> [Comment] {
         try validateCommentMarkup(in: document)
         var ids = Set<String>()
         let elements = try document.select(".comments .comment").array().filter { element in

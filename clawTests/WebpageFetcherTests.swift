@@ -1360,3 +1360,111 @@ extension WebpageFetcherTests {
         XCTAssertEqual(fetcher.page, 3)
     }
 }
+
+extension WebpageFetcherTests {
+    func testProfilePublicFieldsAndAbsentOptionalValues() throws {
+        let url = URL(string: "http://localhost:3012/~test")!
+        let html = """
+        <section class="profile"><dl>
+          <dt>Status:</dt><dd>Active moderator</dd>
+          <dt>Stories Submitted</dt><dd><a href="/~test/stories">1,256</a>, most commonly tagged <a class="tag" href="/t/swift">swift</a></dd>
+          <dt>Comments Posted</dt><dd><a href="/~test/threads">84</a></dd>
+          <dt>Hats</dt><dd><ul><li><span class="hat"><span class="crown"><a href="/about">Claw creator</a></span></span></li><li><span class="hat"><span class="crown">Old role</span></span> doffed yesterday</li></ul></dd>
+          <dt>Mastodon</dt><dd><a href="https://example.com/@reader">@reader@example.com</a></dd>
+        </dl></section>
+        """
+        let details = try UserProfileParser.parse(html, pageURL: url)
+        XCTAssertEqual(details.status, "Active moderator")
+        XCTAssertEqual(details.storyCount, 1256)
+        XCTAssertEqual(details.commentCount, 84)
+        XCTAssertEqual(details.mostCommonTag, "swift")
+        XCTAssertEqual(details.hats.map(\.name), ["Claw creator", "Old role"])
+        XCTAssertEqual(details.hats.first?.url?.absoluteString, "http://localhost:3012/about")
+        XCTAssertEqual(details.hats.last?.isDoffed, true)
+        XCTAssertEqual(details.mastodonUsername, "@reader@example.com")
+        let minimal = try UserProfileParser.parse("<section class='profile'><dl><dt>Status</dt><dd>Deactivated</dd></dl></section>", pageURL: url)
+        XCTAssertNil(minimal.storyCount)
+        XCTAssertNil(minimal.commentCount)
+        XCTAssertTrue(minimal.hats.isEmpty)
+        XCTAssertThrowsError(try UserProfileParser.parse("<form>Login</form>", pageURL: url))
+    }
+
+    func testUserCommentFeedPreservesHTMLAndCommentDestinations() throws {
+        let url = URL(string: "http://localhost:3012/~test/threads")!
+        let row = """
+        <li class="comments_subtree"><div class="comment" data-shortid="abc123">
+          <div class="voters"><span class="upvoter">3</span></div>
+          <div class="byline"><a href="/~test">test</a><a href="/c/abc123"><time datetime="2026-12-13T09:58:26.000-06:00">now</time></a> | on: <a href="/s/story1/title">Story &amp; discussion</a></div>
+          <div class="comment_text"><p>Hello <em>reader</em></p></div>
+        </div><ol class="comments"></ol></li>
+        """
+        let other = row.replacingOccurrences(of: "abc123", with: "other1")
+            .replacingOccurrences(of: "href=\"/~test\">test", with: "href=\"/~other\">other")
+        let html = "<ol class='comments'>" + row + other + "</ol>"
+        let comments = try UserCommentParser.parse(html, pageURL: url, username: "test")
+        XCTAssertEqual(comments.count, 1, "Replies by other people are not this user's activity")
+        let comment = try XCTUnwrap(comments.first)
+        XCTAssertEqual(comment.id, "abc123")
+        XCTAssertEqual(comment.storyTitle, "Story & discussion")
+        XCTAssertEqual(comment.html, "<p>Hello <em>reader</em></p>")
+        XCTAssertNotNil(comment.date)
+        XCTAssertTrue(try UserCommentParser.parse("<ol class='comments'></ol>", pageURL: url, username: "test").isEmpty)
+        XCTAssertThrowsError(try UserCommentParser.parse("<html>Login</html>", pageURL: url, username: "test"))
+        XCTAssertThrowsError(try UserCommentParser.parse(html.replacingOccurrences(of: "/s/story1/title", with: "/login"), pageURL: url, username: "test"))
+        let deleted = row.replacingOccurrences(of: "<p>Hello <em>reader</em></p>", with: "<p><span class='na'>[deleted]</span></p>")
+        let deletedComment = try XCTUnwrap(UserCommentParser.parse("<ol class='comments'>" + deleted + "</ol>", pageURL: url, username: "test").first)
+        XCTAssertTrue(deletedComment.html.contains("[deleted]"))
+    }
+
+    @MainActor
+    func testUserCommentsCacheRefreshAndFailureRecovery() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let comments = UserCommentFetcher(username: "test", pageLoader: loader)
+        var requests = 0
+        var fail = false
+        WebpageURLProtocol.requestHandler = { request in
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.url?.host ?? ""))
+            XCTAssertEqual(request.url?.path, "/~test/threads")
+            requests += 1
+            if fail { throw URLError(.badURL) }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data("<ol class='comments'></ol>".utf8))
+        }
+        try await comments.loadIfEmpty()
+        try await comments.loadIfEmpty()
+        XCTAssertEqual(requests, 1)
+        fail = true
+        do { try await comments.reload(); XCTFail("Expected failed refresh") } catch {}
+        XCTAssertTrue(comments.loadFailed)
+        fail = false
+        let requestsAfterFailure = requests
+        try await comments.reload()
+        XCTAssertFalse(comments.loadFailed)
+        XCTAssertTrue(comments.hasLoadedContent)
+        XCTAssertEqual(requests, requestsAfterFailure + 1)
+    }
+
+    @MainActor
+    func testLocalExpandedUserProfileAndComments() async throws {
+        guard ProcessInfo.processInfo.environment["RUN_PROFILE_FIELDS_TESTS"] == "1" else {
+            throw XCTSkip("Requires the disposable profile fixture")
+        }
+        guard ["localhost", "127.0.0.1"].contains(APIConfiguration.shared.baseURL.host ?? "") else {
+            throw XCTSkip("Profile integration checks require a loopback server")
+        }
+        let user = try await UserFetcher("test").load()
+        XCTAssertTrue(user.homepage?.hasSuffix("/about") == true)
+        XCTAssertEqual(user.profile?.hats.first?.name, "Claw creator")
+        XCTAssertGreaterThanOrEqual(user.profile?.storyCount ?? 0, 3)
+        XCTAssertEqual(user.profile?.commentCount, 3)
+        let comments = UserCommentFetcher(username: "test")
+        try await comments.loadIfEmpty()
+        XCTAssertEqual(comments.items.count, 3)
+        XCTAssertTrue(comments.items.allSatisfy { $0.storyTitle.hasPrefix("Claw Profile Story") })
+        XCTAssertTrue(comments.items.allSatisfy { $0.html.contains("Profile comment") })
+    }
+}

@@ -16,6 +16,9 @@ struct UserView: View {
     @State var user: NewestUser?
     @StateObject private var userFetcher: UserFetcher
     @StateObject private var stories: UserStoryFetcher
+    @StateObject private var comments: UserCommentFetcher
+    @State private var activity: UserActivity = .stories
+    @State private var profileLoadFailed = false
     var username: String?
     @Environment(\.didReselect) var didReselect
     @Environment(\.dismiss) private var dismiss
@@ -37,6 +40,7 @@ struct UserView: View {
     init(_ user: NewestUser) {
         self._userFetcher = StateObject(wrappedValue: UserFetcher(user.username))
         self._stories = StateObject(wrappedValue: UserStoryFetcher(username: user.username))
+        self._comments = StateObject(wrappedValue: UserCommentFetcher(username: user.username))
         self.user = user
         self.username = user.username
     }
@@ -45,6 +49,7 @@ struct UserView: View {
         self.username = username
         self._userFetcher = StateObject(wrappedValue: UserFetcher(username))
         self._stories = StateObject(wrappedValue: UserStoryFetcher(username: username))
+        self._comments = StateObject(wrappedValue: UserCommentFetcher(username: username))
     }
     
     var body: some View {
@@ -75,136 +80,29 @@ struct UserView: View {
                     }
                     .padding(.vertical, Layout.profileAvatarPadding)
 
-                    if let karma = user.karma {
-                        HStack {
-                            Text("Karma").bold()
-                            Text("\(karma)")
-                        }
-                        .padding()
-                        Divider().padding(.leading)
+                    UserProfileDetailsView(user: user)
+                } else if profileLoadFailed {
+                    VStack(spacing: 8) {
+                        Text("Profile could not be loaded").foregroundStyle(.secondary)
+                        Button("Try Again") { Task { await loadProfile() } }
                     }
-                    if let username = user.github_username, let url = URL(string: "https://github.com/" + username) {
-                        Button(action: {
-                            if settings.browser == .inAppSafari {
-                                urlToOpen.url = url
-                            } else {
-                                UIApplication.shared.open(url)
-                            }
-                        }, label: {
-                            HStack {
-                                Text("GitHub").bold()
-                                Text(username).foregroundColor(.accentColor)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        })
-                        .buttonStyle(.plain)
-                        .padding()
-                        Divider().padding(.leading)
-                    }
-                    if let username = user.twitter_username, let url = URL(string: "https://twitter.com/\(username)") {
-                        Button(action: {
-                            if settings.browser == .inAppSafari {
-                                urlToOpen.url = url
-                            } else {
-                                UIApplication.shared.open(url)
-                            }
-                        }, label: {
-                            HStack {
-                                Text("Twitter").bold()
-                                Text("@" + username).foregroundColor(.accentColor)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        })
-                        .buttonStyle(.plain)
-                        .padding()
-                        Divider().padding(.leading)
-                    }
-                    if let keybase = user.keybase_signatures {
-                        HStack(alignment: .top) {
-                            Text("Keybase").bold()
-                            VStack(alignment: .leading) {
-                                ForEach(keybase) { auth in
-                                    HStack {
-                                        Text("@" + auth.kb_username).foregroundColor(.accentColor).onTapGesture(count: 1, perform: {
-                                            let keybase_url = URL(string: "https://keybase.io/" + auth.kb_username)!
-                                            if settings.browser == .inAppSafari {
-                                                urlToOpen.url = keybase_url
-                                            } else {
-                                                UIApplication.shared.open(keybase_url)
-                                            }
-                                        })
-                                        Text("\(Image(systemName: "checkmark.shield.fill"))").foregroundColor(.accentColor).onTapGesture(count: 1, perform: {
-                                            if let keybase_url = URL(string: "https://keybase.io/" + auth.kb_username  + "/sigchain#" + auth.sig_hash) {
-                                                if settings.browser == .inAppSafari {
-                                                    urlToOpen.url = keybase_url
-                                                } else {
-                                                    UIApplication.shared.open(keybase_url)
-                                                }
-                                            }
-                                        })
-                                    }
-                                }
-                            }
-                        }
-                        .padding()
-                        Divider().padding(.leading)
-                    }
-                    if !user.about.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("About").bold()
-                            HTMLView(html: user.about.trimmingCharacters(in: .whitespacesAndNewlines))
-                        }
-                        .padding()
-                    }
-                }
-
-                Text("Stories")
-                    .font(style: .title2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal)
-                    .padding(.top, 24)
-                    .padding(.bottom, 8)
-                Divider().padding(.leading)
-
-                if stories.items.isEmpty && (!stories.hasAttemptedLoad || stories.isLoading) {
-                    ForEach(0..<3) { _ in
-                        StoryListCellView(story: NewestStory.placeholder)
-                            .redacted(reason: .placeholder)
-                            .allowsHitTesting(false)
-                        Divider().padding(.leading)
-                    }
-                } else if stories.items.isEmpty {
-                    Label("No submitted stories", systemImage: "newspaper")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding()
+                    .frame(maxWidth: .infinity).padding()
                 } else {
-                    ForEach(stories.items) { story in
-                        StoryListCellView(story: story)
-                            .id(story.id)
-                            .task {
-                                do {
-                                    try await stories.more(story)
-                                } catch is CancellationError {
-                                    return
-                                } catch {
-                                    self.error = error
-                                }
-                            }
-                        Divider().padding(.leading)
-                    }
+                    ProgressView("Loading profile")
+                        .frame(maxWidth: .infinity).padding()
                 }
 
-                if stories.isLoadingMore {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                        Spacer()
-                    }
-                    .padding()
+                Picker("Activity", selection: $activity) {
+                    Text("Stories").tag(UserActivity.stories)
+                    Text("Comments").tag(UserActivity.comments)
                 }
+                .pickerStyle(.segmented)
+                .padding()
+                .accessibilityIdentifier("user-activity-picker")
+
+                UserActivityView(stories: stories, comments: comments, activity: activity,
+                                 error: $error)
+
             }
         }
         .onScrollGeometryChange(for: CGFloat.self, of: { geometry in
@@ -215,6 +113,11 @@ struct UserView: View {
         .navigationBarTitle(self.username ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let username {
+                ToolbarItem(placement: .topBarTrailing) {
+                    UserProfileActionsMenu(username: username)
+                }
+            }
             if self.user != nil {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 0) {
@@ -266,20 +169,15 @@ struct UserView: View {
             }
         }
         .task {
-            do {
-                guard self.user == nil else {
-                    return
-                }
-                self.user = try await self.userFetcher.load()
-            } catch is CancellationError {
-                return
-            } catch {
-                self.error = error
-            }
+            guard user?.profile == nil else { return }
+            await loadProfile()
         }
-        .task {
+        .task(id: activity) {
             do {
-                try await stories.loadIfEmpty()
+                switch activity {
+                case .stories: try await stories.loadIfEmpty()
+                case .comments: try await comments.loadIfEmpty()
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -287,8 +185,12 @@ struct UserView: View {
             }
         }
         .refreshable {
+            await loadProfile()
             do {
-                try await stories.reload()
+                switch activity {
+                case .stories: try await stories.reload()
+                case .comments: try await comments.reload()
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -306,6 +208,18 @@ struct UserView: View {
                 )
             ).preferredControlAccentColor(settings.accentColor).dismissButtonStyle(.close)
         })
+    }
+
+    private func loadProfile() async {
+        profileLoadFailed = false
+        do {
+            user = try await userFetcher.load()
+        } catch is CancellationError {
+            return
+        } catch {
+            profileLoadFailed = true
+            self.error = error
+        }
     }
 
     private var avatarCollapseProgress: CGFloat {
@@ -336,6 +250,44 @@ struct UserView: View {
         // Keep the username centered until the avatar crosses the header padding
         // into the bar, then make room before it reaches the other controls.
         return min(max(distanceIntoBar / (Layout.titleAvatarSize / 2), 0), 1)
+    }
+}
+
+private struct UserProfileActionsMenu: View {
+    let username: String
+    @EnvironmentObject private var session: LobstersSession
+    @State private var signOutError: String?
+
+    var body: some View {
+        Menu {
+            ShareLink(item: APIConfiguration.shared.userPageURL(username: username)) {
+                Label("Share Profile", systemImage: "square.and.arrow.up")
+            }
+            .accessibilityIdentifier("user-profile-share")
+            if session.username?.caseInsensitiveCompare(username) == .orderedSame {
+                Divider()
+                Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    Task {
+                        await session.signOut()
+                        signOutError = session.errorMessage
+                        session.errorMessage = nil
+                    }
+                }
+                .disabled(session.activeAction != nil)
+                .accessibilityIdentifier("user-profile-sign-out")
+            }
+        } label: {
+            Label("Share Profile", systemImage: "square.and.arrow.up")
+        }
+        .accessibilityIdentifier("user-profile-actions")
+        .alert("Lobsters Error", isPresented: Binding(
+            get: { signOutError != nil },
+            set: { if !$0 { signOutError = nil } }
+        )) {
+            Button("OK", role: .cancel) { signOutError = nil }
+        } message: {
+            Text(signOutError ?? "")
+        }
     }
 }
 
@@ -417,5 +369,6 @@ struct UserView_Previews: PreviewProvider {
         .modelContainer(PersistenceControllerV2.preview.container)
         .environment(SettingsV2())
         .environmentObject(ObservableURL())
+        .environmentObject(LobstersSession())
     }
 }

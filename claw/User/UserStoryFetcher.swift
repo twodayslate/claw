@@ -35,12 +35,14 @@ final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
             guard isCurrentContentGeneration(generation) else {
                 return
             }
+            if !(error is CancellationError) { loadFailed = true }
             throw error
         }
         guard isCurrentContentGeneration(generation) else {
             return
         }
         hasLoadedContent = true
+        loadFailed = false
         items = stories
         canLoadMore = stories.count == Self.storiesPerPage
         page = 2

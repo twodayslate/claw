@@ -20,6 +20,31 @@ Before running Claw's integration tests, copy
 test endpoint using Lobsters' own throttle responder; the suite verifies that
 HTTP 429 preserves login and pauses subsequent requests. CI installs it automatically.
 
+### Profile fields and activity
+
+Profiles show public account details, story/comment totals, hats, and homepage
+and social links. The segmented picker switches between submitted stories and
+comments from the user's recent threads, matching Lobsters' profile activity page.
+Comments open at their position in the discussion. Pull to refresh updates the
+profile and selected activity list.
+The top-right share menu shares the profile's Lobsters URL and includes Sign Out
+below a divider when viewing the signed-in account's profile.
+
+To seed the profile checks, run from your disposable Docker checkout using the
+same Compose project name and loopback URL as its server. For example:
+
+```sh
+LOBSTERS_BASE_URL=http://localhost:3012 COMPOSE_PROJECT_NAME=claw-lobsters-profile-review \
+  docker compose run --rm -T -e LOBSTERS_BASE_URL app bin/rails runner - \
+  < /path/to/claw/.ci/seed-profile-fixture.rb
+```
+
+Run `testLocalExpandedUserProfileAndComments` in `clawTests`, and
+`testExpandedProfileActivity` and `testProfileSharingAndSignOut` in `clawUITests`, with
+`TEST_RUNNER_RUN_PROFILE_FIELDS_TESTS=1` and
+`TEST_RUNNER_CLAW_UI_TEST_BASE_URL` set to that loopback URL. Use a normally signed
+Debug simulator build so the shared keychain entitlement is available.
+
 ### Network request behavior
 
 Native feeds and story details load HTML from view tasks; pagination runs when
