@@ -100,10 +100,10 @@ private struct UserCommentRow: View {
                     Text(date, format: .relative(presentation: .numeric))
                         .font(style: .caption).foregroundStyle(.secondary)
                 }
-                let html = HTMLView(html: comment.html, pageURL: comment.url)
+                let html = HTMLView(html: comment.html, pageURL: comment.storyURL)
                 html
                 ForEach(html.links, id: \.self) { link in
-                    URLView(link: link, pageURL: comment.url)
+                    URLView(link: link, pageURL: comment.storyURL)
                 }
                 NavigationLink("View discussion", destination: StoryView(comment.id, commentsURL: comment.url))
                     .font(style: .subheadline)

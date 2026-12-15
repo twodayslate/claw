@@ -70,8 +70,19 @@ extension HTMLDocument {
             // and explicit <br> breaks retain the normal line height.
             let lastLine = (result.string as NSString).paragraphRange(for: NSRange(location: result.length - 1, length: 1))
             if lastLine.location > start {
-                let earlier = NSRange(location: start, length: lastLine.location - start)
-                result.addAttribute(.paragraphStyle, value: paragraph.copy(), range: earlier)
+                var continuation = start
+                if block.marker != nil {
+                    // Only the first paragraph contains the marker. Hard breaks
+                    // and code lines should resume at the text column.
+                    let first = (result.string as NSString).paragraphRange(for: NSRange(location: start, length: 1))
+                    result.addAttribute(.paragraphStyle, value: paragraph.copy(), range: first)
+                    continuation = NSMaxRange(first)
+                    paragraph.firstLineHeadIndent = paragraph.headIndent
+                }
+                if continuation < lastLine.location {
+                    let middle = NSRange(location: continuation, length: lastLine.location - continuation)
+                    result.addAttribute(.paragraphStyle, value: paragraph.copy(), range: middle)
+                }
             }
             if index < blocks.count - 1 {
                 paragraph.paragraphSpacing = block.indent > 0 ? 4 : 10

@@ -1430,6 +1430,10 @@ extension WebpageFetcherTests {
         let comment = try XCTUnwrap(comments.first)
         XCTAssertEqual(comment.id, "abc123")
         XCTAssertEqual(comment.storyTitle, "Story & discussion")
+        XCTAssertEqual(comment.url.absoluteString, "http://localhost:3012/c/abc123")
+        XCTAssertEqual(comment.storyURL.absoluteString, "http://localhost:3012/s/story1/title")
+        XCTAssertEqual(HTMLLink.destination("../next", relativeTo: comment.storyURL)?.absoluteString,
+                       "http://localhost:3012/s/next")
         XCTAssertEqual(comment.html, "<p>Hello <em>reader</em></p>")
         XCTAssertNotNil(comment.date)
         XCTAssertTrue(try UserCommentParser.parse("<ol class='comments'></ol>", pageURL: url, username: "test").isEmpty)

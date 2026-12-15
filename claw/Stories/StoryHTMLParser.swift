@@ -57,7 +57,8 @@ struct StoryHTMLParser {
             commentsUnavailable = true
         }
         let canonicalURL = cleanURL(pageURL)
-        let descriptions = try document.select(".story_content .story_text").array()
+        // Cached articles also use .story_text, nested inside a details element.
+        let descriptions = try document.select(".story_content > .story_text").array()
         let description = try descriptions.map {
             try $0.html().trimmingCharacters(in: .whitespacesAndNewlines)
         }.joined(separator: "<hr>")
