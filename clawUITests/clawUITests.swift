@@ -415,7 +415,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Newest"].waitForExistence(timeout: 5))
 
         title.tap()
-        let comment = app.staticTexts["Parser parent body."]
+        let comment = renderedText("Parser parent body.", in: app)
         XCTAssertTrue(comment.waitForExistence(timeout: 15))
         tag.tap()
         XCTAssertTrue(filtered.waitForExistence(timeout: 5))
@@ -727,8 +727,12 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(picker.waitForExistence(timeout: 30))
         reveal(picker, in: app)
         picker.buttons["Comments"].tap()
+        // Newer comments can push the relative link outside the lazy stack.
+        let firstComment = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'profile-comment-'"
+        )).firstMatch
+        XCTAssertTrue(firstComment.waitForExistence(timeout: 25))
         let card = app.buttons["link-card-../lnktgt"]
-        XCTAssertTrue(card.waitForExistence(timeout: 25))
         reveal(card, in: app)
         card.tap()
         XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
