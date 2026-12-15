@@ -92,7 +92,7 @@ struct UserProfileDetailsView: View {
             }
             if !user.about.isEmpty {
                 UserProfileRow("About") {
-                    HTMLView(html: user.about.trimmingCharacters(in: .whitespacesAndNewlines))
+                    HTMLView(html: user.about, pageURL: APIConfiguration.shared.userPageURL(username: user.username))
                 }
             }
         }

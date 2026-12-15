@@ -41,3 +41,29 @@ reply.assign_attributes(story: story, user: user, parent_comment: comment,
   comment: "Claw link menu reply.")
 reply.save!
 reply.update_columns(short_id: "lnkrpl")
+link_story("lnkweb", "Claw web preview source", user, tag,
+  description: "[About this site](/about)")
+
+selection = Comment.find_or_initialize_by(short_id: "selblk")
+selection.assign_attributes(story: story, user: user, comment: <<~'MD')
+  ```swift
+  if ready {
+      start()
+  }
+  ```
+
+  Select this **middle** paragraph too.
+
+  ```
+  print("second  block")
+  ```
+MD
+selection.save!
+selection.update_columns(short_id: "selblk")
+
+# Resolve this from /s/lnksrc/<slug>, even when viewed on the author's profile.
+relative = Comment.find_or_initialize_by(short_id: "lnkrel")
+relative.assign_attributes(story: Story.find_by!(short_id: "lnksrc"), user: user,
+  comment: "[Relative story link](../lnktgt)")
+relative.save!
+relative.update_columns(short_id: "lnkrel")

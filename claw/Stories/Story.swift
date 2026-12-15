@@ -303,6 +303,9 @@ class StoryFetcher: ObservableObject {
     public var short_id: String? = nil
     public var pageURL: URL? = nil
     private let webpageFetcher: WebpageFetcher
+    private static let anonymousPreviewFetcher = WebpageFetcher(storedCredentialPolicy: .never)
+    private var isPreviewing = false
+    @Published private(set) var showingPreviewContent = false
     private var contentGeneration: UInt = 0
     private struct PendingLoad {
         let id: UUID
@@ -382,6 +385,17 @@ class StoryFetcher: ObservableObject {
         try await self.load()
     }
     
+    // Authenticated story GETs advance the user's read timestamp on Lobsters.
+    // A commit must never join an in-flight anonymous load or reuse it as final.
+    func setPreviewing(_ previewing: Bool) {
+        guard isPreviewing != previewing else { return }
+        supersedePendingLoads()
+        isPreviewing = previewing
+        hasLoadedContent = false
+        loadFailed = false
+        loadFailure = nil
+    }
+
     func loadIfEmpty() async throws {
         if hasLoadedContent, story != nil {
             return
@@ -449,7 +463,9 @@ class StoryFetcher: ObservableObject {
         try Task.checkCancellation()
         guard isCurrentContentGeneration(generation), let short_id else { return }
         let isCommentLink = pageURL?.pathComponents.dropFirst().first == "c"
-        if !isCommentLink, let cachedStory = StoryFetcher.cachedStories.first(where: {$0.short_id == short_id}) {
+        let webpageFetcher = isPreviewing ? Self.anonymousPreviewFetcher : self.webpageFetcher
+        if !isPreviewing, !showingPreviewContent, !isCommentLink,
+           let cachedStory = StoryFetcher.cachedStories.first(where: {$0.short_id == short_id}) {
             self.story = cachedStory
         }
         let configuredURL = APIConfiguration.shared.storyURL(shortId: short_id)
@@ -500,6 +516,7 @@ class StoryFetcher: ObservableObject {
             return
         }
         hasLoadedContent = true
+        showingPreviewContent = isPreviewing
         self.story = parsedStory
         self.short_id = parsedStory.short_id
         loadFailure = parsedStory.comments_unavailable == true
@@ -508,6 +525,7 @@ class StoryFetcher: ObservableObject {
             : nil
         loadFailed = false
 
+        guard !isPreviewing else { return }
         StoryFetcher.cachedStories.removeAll(where: {$0.short_id == parsedStory.short_id})
         StoryFetcher.cachedStories.append(parsedStory)
         if StoryFetcher.cachedStories.count > 10 {

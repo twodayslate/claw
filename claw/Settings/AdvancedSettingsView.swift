@@ -32,7 +32,12 @@ enum TabBarMinimizePreference: String, CaseIterable, Identifiable {
     }
 }
 
+enum LinkPeekPreference {
+    static let defaultsKey = "linkPeekEnabled"
+}
+
 struct AdvancedSettingsView: View {
+    @AppStorage(LinkPeekPreference.defaultsKey) private var linkPeekEnabled = true
     @AppStorage(TabBarMinimizePreference.defaultsKey)
     private var tabBarMinimizePreference: TabBarMinimizePreference = .onScroll
 
@@ -54,6 +59,14 @@ struct AdvancedSettingsView: View {
                 Text("Tab Bar").font(style: .footnote)
             } footer: {
                 Text("Choose whether the tab bar minimizes as you scroll through content.")
+            }
+
+            Section {
+                Toggle("Link Peek", isOn: $linkPeekEnabled)
+            } header: {
+                Text("Link Cards").font(style: .footnote)
+            } footer: {
+                Text("Touch and hold a link card to preview its destination. Turn this off to show only the menu actions.")
             }
 
             #if DEBUG

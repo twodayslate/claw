@@ -14,6 +14,7 @@ struct StoryView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject var story = StoryFetcher()
     @Environment(\.openURL) private var openURL
+    @Environment(\.isLinkPreview) private var isLinkPreview
     @State private var showsAllComments = false
 
     private var focusedCommentID: String? {
@@ -197,11 +198,14 @@ struct StoryView: View {
                     }
                 }
             }
-            .task {
+            .task(id: isLinkPreview) {
+                story.setPreviewing(isLinkPreview)
                 self.story.short_id = self.short_id
                 self.story.pageURL = self.commentsURL
                 await loadStory(onlyIfEmpty: true)
-                guard !Task.isCancelled, let loadedStory = self.story.story else { return }
+            }
+            .task(id: isLinkPreview ? nil : story.story?.short_id) {
+                guard !isLinkPreview, let loadedStory = story.story else { return }
                 let contains = viewedItems.contains { element in
                     element.short_id == loadedStory.short_id && element.isStory
                 }
@@ -311,11 +315,9 @@ struct StoryView: View {
                 .font(style: .subheadline)
             }, rowContent: { comment, composer in
                 VStack(alignment: .leading, spacing: 8.0) {
-                    let html = HTMLView(html: comment.comment.trimmingCharacters(in: .whitespacesAndNewlines))
-                    HStack {
-                        html
-                        Spacer(minLength: 0) // need this cause there is a Vstack with center alignment somewhere
-                    }
+                    let html = HTMLView(html: comment.comment, pageURL: resolvedStoryURL, allowsTextSelection: false)
+                    html
+                        .accessibilityIdentifier("comment-body-\(comment.id)")
                     ForEach(html.links, id: \.self) { link in
                         URLView(link: link, pageURL: resolvedStoryURL)
                             .environmentObject(urlToOpen)
@@ -331,7 +333,7 @@ struct StoryView: View {
     }
 
     private var canVote: Bool {
-        storeModel.owned && lobstersSession.isAuthenticated
+        !isLinkPreview && !story.showingPreviewContent && storeModel.owned && lobstersSession.isAuthenticated
     }
 
     private func makeCommentComposer(_ mode: CommentComposerMode) -> CommentComposerView {
@@ -490,11 +492,11 @@ struct StoryView: View {
             return
         } catch {
             guard !Task.isCancelled else { return }
-            presentedError = story.loadFailure ?? error
+            if !isLinkPreview { presentedError = story.loadFailure ?? error }
             return
         }
         // Parsing can retain a readable story while marking its comments unavailable.
-        if !Task.isCancelled, let failure = story.loadFailure {
+        if !isLinkPreview, !Task.isCancelled, let failure = story.loadFailure {
             presentedError = failure
         }
     }
