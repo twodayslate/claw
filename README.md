@@ -17,8 +17,8 @@ Follow the instructions there and then just run `make docker-serve`
 Before running Claw's integration tests, copy
 `.github/lobsters-rate-limit-fixture.rb` into the disposable Lobsters checkout's
 `config/initializers/` directory and restart its server. This adds a local-only
-test endpoint using Lobsters' own throttle responder; the suite verifies that
-HTTP 429 preserves login and pauses subsequent requests. CI installs it automatically.
+endpoint using Lobsters' own throttle responder and a way to check the signed-in
+user's read timestamp without opening the fixture story. CI installs it automatically.
 
 ### Profile fields and activity
 
@@ -184,8 +184,12 @@ views. This keeps subtree changes and width changes out of nested lazy layout.
 Links to stories (`/s/<id>` with or without a title), profiles (`/~<username>`
 or `/u/<username>`), and comments open inside Claw. This includes story title,
 domain, and chevron taps when the submitted URL points to a supported Lobsters
-page. Long-press a link block and choose **Open in Browser** to use the selected
-browser for that link instead. **Share Link** shares the link's full URL, including
+page. Long-press a link card to preview its destination. Tap the preview to
+expand it, or tap outside to dismiss it. Turn off **Settings → Advanced → Link Peek**
+to keep the menu actions without loading previews. Story previews load anonymously.
+Opening a preview reloads the story with your current session and marks it as read.
+Web previews open in the selected browser. For native links,
+choose **Open in Browser** to bypass Claw's native view. **Share Link** shares the link's full URL, including
 resolving relative links against the current page.
 Inside comments, link blocks keep their own menu. Long-pressing the comment body
 opens the separate comment menu with **Share** and **Collapse** actions, plus
@@ -209,6 +213,9 @@ LOBSTERS_BASE_URL=http://localhost:3007 COMPOSE_PROJECT_NAME=claw-lobsters-<uniq
   < /path/to/claw/.ci/seed-native-link-fixture.rb
 ```
 
-Run `testStoryAndUserLinksOpenNatively`, `testNativeLinkCanOpenInBrowser`, and
+Run `testSignedInStoryPreviewOnlyMarksReadOnCommit`, `testIncomingLinkReplacesExpandedPreview`,
+`testLinkPeekAdvancedSetting`, `testLinkPeekDisabledKeepsMenuAndTap`,
+`testStoryAndUserLinksOpenNatively`, `testNativeLinkCanOpenInBrowser`,
+`testCommentLinkPreviewOpensProfile`, `testWebLinkPreviewOpensBrowser`, and
 `testCommentAndLinkContextMenusStaySeparate` in
 `clawUITests` with `CLAW_UI_TEST_BASE_URL` set to the same URL in `xcodebuild`.

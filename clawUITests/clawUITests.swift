@@ -613,7 +613,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(story.waitForExistence(timeout: 10))
         story.tap()
         XCTAssertTrue(app.staticTexts["Depth 0 comment"].waitForExistence(timeout: 15))
-        let internalLink = app.staticTexts["/c/depth4"]
+        let internalLink = app.buttons["link-card-/c/depth4"]
         reveal(internalLink, in: app)
         internalLink.tap()
         XCTAssertTrue(app.staticTexts["Linked comment"].waitForExistence(timeout: 10))
@@ -650,20 +650,20 @@ class clawUITests: XCTestCase {
     func testStoryAndUserLinksOpenNatively() throws {
         let app = configuredApplication()
         try openLocalStory("lnksrc", in: app)
-        let storyLink = app.staticTexts["/s/lnktgt"]
+        let storyLink = app.buttons["link-card-/s/lnktgt"]
         XCTAssertTrue(storyLink.waitForExistence(timeout: 30))
         storyLink.tap()
         XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
 
         // Follow another native destination while a story sheet is already open.
-        let profileLink = app.staticTexts["/~test"]
+        let profileLink = app.buttons["link-card-/~test"]
         XCTAssertTrue(profileLink.waitForExistence(timeout: 5))
         profileLink.tap()
         XCTAssertTrue(app.staticTexts["Claw native profile destination."].waitForExistence(timeout: 30))
         XCTAssertTrue(app.staticTexts["Stories"].exists)
 
         try openLocalStory("lnksrc", in: app)
-        let legacyProfile = app.staticTexts["/u/test"]
+        let legacyProfile = app.buttons["link-card-/u/test"]
         XCTAssertTrue(legacyProfile.waitForExistence(timeout: 30))
         reveal(legacyProfile, in: app)
         legacyProfile.tap()
@@ -688,10 +688,159 @@ class clawUITests: XCTestCase {
         XCTAssertFalse(app.webViews.firstMatch.exists)
     }
 
+    func testLinkPeekAdvancedSetting() throws {
+        let app = configuredApplication()
+        func openSetting() -> XCUIElement {
+            app.launch()
+            selectTab("Settings", in: app)
+            let advanced = app.buttons["Advanced"]
+            if !advanced.exists || !advanced.isHittable { app.swipeUp() }
+            advanced.tap()
+            let toggle = app.switches["Link Peek"].firstMatch
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            return toggle
+        }
+        let toggle = openSetting()
+        let initial = try XCTUnwrap(toggle.value as? String)
+        let changed = initial == "1" ? "0" : "1"
+        // SwiftUI exposes the whole row as a switch. Tap the control at its trailing edge.
+        func flip(_ control: XCUIElement, expecting value: String) {
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            let updated = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", value), object: control)
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        }
+        flip(toggle, expecting: changed)
+        app.terminate()
+        let restored = openSetting()
+        XCTAssertEqual(restored.value as? String, changed)
+        flip(restored, expecting: initial)
+    }
+
+    @MainActor
+    func testSignedInStoryPreviewOnlyMarksReadOnCommit() async throws {
+        let marker = try localBaseURL().appendingPathComponent("_claw_test/link_read_timestamp")
+        func readTimestamp() async throws -> Double {
+            let (data, response) = try await URLSession.shared.data(from: marker)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try XCTUnwrap(Double(String(decoding: data, as: UTF8.self)))
+        }
+
+        let app = configuredApplication()
+        app.launchArguments += ["-linkPeekEnabled", "YES"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        try openLocalStory("lnksrc", in: app)
+        let card = app.buttons["link-card-/s/lnktgt"]
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
+        let before = try await readTimestamp()
+        card.press(forDuration: 1)
+        let preview = app.otherElements["Preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        // Allow the preview request to complete before dismissing it.
+        try await Task.sleep(for: .seconds(3))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5)).tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+        let dismissed = try await readTimestamp()
+        XCTAssertEqual(dismissed, before)
+
+        card.press(forDuration: 1)
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        preview.tap()
+        XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
+        for _ in 0..<30 {
+            if try await readTimestamp() > before { return }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTFail("Opening the preview did not advance the signed-in read marker")
+    }
+
+    func testIncomingLinkReplacesExpandedPreview() throws {
+        let app = configuredApplication()
+        app.launchArguments += ["-linkPeekEnabled", "YES"]
+        app.launch()
+        selectTab("Newest", in: app)
+        // Push from a tab so no root sheet is already tracking the presentation.
+        let source = app.staticTexts["Claw native link source"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 30))
+        source.tap()
+        let card = app.buttons["link-card-/s/lnktgt"]
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
+        card.press(forDuration: 1)
+        let preview = app.otherElements["Preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        preview.tap()
+        XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
+
+        // Exercise the running scene, without relaunching the app.
+        let url = try XCTUnwrap(URL(string: "claw://open?url=" + localBaseURL().absoluteString + "/s/lnkctx"))
+        XCUIDevice.shared.system.open(url)
+        let destination = app.staticTexts["story-title-lnkctx"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 30))
+        XCTAssertTrue(destination.isHittable)
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.isHittable)
+    }
+
+    func testLinkPeekDisabledKeepsMenuAndTap() throws {
+        let app = configuredApplication()
+        app.launchArguments += ["-linkPeekEnabled", "NO"]
+        try openLocalStory("lnkctx", in: app)
+        let link = app.buttons["link-card-/~test"]
+        XCTAssertTrue(link.waitForExistence(timeout: 30))
+        link.press(forDuration: 1)
+        let share = app.buttons["Share Link"]
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Open in Browser"].exists)
+        // The menu should lift just the card, without loading a destination.
+        let preview = app.otherElements["Preview"]
+        XCTAssertTrue(preview.exists)
+        XCTAssertEqual(preview.frame.height, link.frame.height, accuracy: 10)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        XCTAssertTrue(share.waitForNonExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(app.staticTexts["Claw native profile destination."].waitForExistence(timeout: 30))
+    }
+
+    func testCommentLinkPreviewOpensProfile() throws {
+        let app = configuredApplication()
+        try openLocalStory("lnkctx", in: app)
+        let link = app.buttons["link-card-/~test"]
+        XCTAssertTrue(link.waitForExistence(timeout: 30))
+        link.press(forDuration: 1)
+        let menu = app.buttons["Open in Browser"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        let preview = app.otherElements["Preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        preview.tap()
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Claw native profile destination."].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Stories"].isHittable)
+        app.buttons["Close"].tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        XCTAssertTrue(link.isHittable)
+    }
+
+    func testWebLinkPreviewOpensBrowser() throws {
+        let app = configuredApplication()
+        try openLocalStory("lnkweb", in: app)
+        let link = app.buttons["link-card-/about"]
+        XCTAssertTrue(link.waitForExistence(timeout: 30))
+        link.press(forDuration: 1)
+        let menu = app.buttons["Share Link"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        let preview = app.otherElements["Preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        preview.tap()
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 30))
+    }
+
     func testNativeLinkCanOpenInBrowser() throws {
         let app = configuredApplication()
         try openLocalStory("lnksrc", in: app)
-        let profileLink = app.staticTexts["/~test"]
+        let profileLink = app.buttons["link-card-/~test"]
         XCTAssertTrue(profileLink.waitForExistence(timeout: 30))
         profileLink.press(forDuration: 1)
         let browserAction = app.buttons["Open in Browser"]
@@ -713,6 +862,9 @@ class clawUITests: XCTestCase {
         body.press(forDuration: 1)
         XCTAssertTrue(app.buttons["Share"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Collapse"].exists)
+        let liftedComment = app.otherElements["Preview"]
+        XCTAssertTrue(liftedComment.exists)
+        XCTAssertGreaterThan(liftedComment.frame.height, body.frame.height + toggle.frame.height)
         XCTAssertFalse(app.buttons["Open in Browser"].exists)
         XCTAssertFalse(app.buttons["Share Link"].exists)
         app.buttons["Collapse"].tap()
@@ -722,7 +874,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(body.waitForExistence(timeout: 5))
 
         // The child link menu has only link actions, not the parent comment's actions.
-        let link = app.staticTexts["/~test"]
+        let link = app.buttons["link-card-/~test"]
         link.press(forDuration: 1)
         XCTAssertTrue(app.buttons["Open in Browser"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Share"].exists)
@@ -753,7 +905,7 @@ class clawUITests: XCTestCase {
         // sheet. On iPad this used to hang in nested lazy-stack layout on scroll.
         for _ in 0..<3 {
             app.buttons["View all comments"].tap()
-            let link = app.staticTexts["/c/depth4"]
+            let link = app.buttons["link-card-/c/depth4"]
             reveal(link, in: app)
             link.tap()
             XCTAssertTrue(app.staticTexts["Linked comment"].waitForExistence(timeout: 5),
