@@ -25,7 +25,7 @@ struct TagView: View {
         ) {
             Text(tag)
                 .font(style: .footnote)
-                .foregroundStyle(Color(uiColor: .label))
+                .foregroundStyle(Color(uiColor: .label).opacity(0.9))
                 .lineLimit(1)
         }
         .buttonStyle(.bordered)
