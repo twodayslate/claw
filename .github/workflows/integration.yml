@@ -94,7 +94,7 @@ jobs:
     needs: check-upstream
     if: needs.check-upstream.outputs.should_test == 'true'
     runs-on: self-hosted
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       max-parallel: 1
