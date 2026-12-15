@@ -3,44 +3,37 @@ import SwiftUI
 import SimpleCommon
 
 struct TagView: View {
-    var tag: String
-    
-    @Environment(\.colorScheme) var colorScheme
-    @Environment(Settings.self) var settings
-    
-    var color: Color {
-        if tag == "ask" || tag == "show" || tag == "announce" || tag == "interview" {
-            return Color(UIColor.systemRed.lighter(by: 0.5))
+    let tag: String
+
+    private var tint: Color {
+        switch tag {
+        case "ask", "show", "announce", "interview":
+            .red
+        case "video", "audio", "pdf", "slides", "transcript":
+            .blue
+        case "meta":
+            .gray
+        default:
+            .yellow
         }
-        if tag == "video" || tag == "audio" || tag == "pdf" || tag == "slides" || tag == "transcript" {
-            return Color(UIColor.systemBlue.lighter(by: 0.5))
-        }
-        if tag == "meta" {
-            return Color(UIColor.systemGray.lighter(by: 0.5))
-        }
-        return Color(UIColor.systemYellow.lighter(by: 0.5))
     }
-    
-    var foregroundColor: Color {
-        return Color(UIColor.darkText)
-    }
-    
-    var body:some View {
+
+    var body: some View {
         SGNavigationLink(
             destination: TagStoryView(tags: [tag]),
-            title: tag,
-            withChevron: false) {
-                Text(tag)
-                    .font(style: .footnote)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .lineLimit(1)
-                    .foregroundColor(foregroundColor)
-                    .padding(EdgeInsets(top: 4.0, leading: 8.0, bottom: 4.0, trailing: 8.0))
-                    .background {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(color.opacity(0.9), strokeBorder: Color(UIColor.opaqueSeparator), lineWidth: 1)
-                    }
-            }
+            withChevron: false,
+            usesButton: true
+        ) {
+            Text(tag)
+                .font(style: .footnote)
+                .foregroundStyle(Color(uiColor: .label))
+                .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 8))
+        .controlSize(.small)
+        .tint(tint)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 

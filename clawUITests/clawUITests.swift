@@ -355,6 +355,33 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["test"].waitForExistence(timeout: 5))
     }
 
+    func testTagNavigationFromFeedAndStory() throws {
+        _ = try localBaseURL()
+        let app = configuredApplication()
+        app.launch()
+        selectTab("Newest", in: app)
+
+        let title = app.staticTexts["Claw Parser Compatibility Fixture"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 15))
+        scroll(app.scrollViews.firstMatch, untilHittable: title)
+        let tag = app.buttons["test"].firstMatch
+        let filtered = app.navigationBars["test"]
+        XCTAssertTrue(tag.waitForExistence(timeout: 5))
+        tag.tap()
+        XCTAssertTrue(filtered.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.waitForExistence(timeout: 15))
+        filtered.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Newest"].waitForExistence(timeout: 5))
+
+        title.tap()
+        let comment = app.staticTexts["Parser parent body."]
+        XCTAssertTrue(comment.waitForExistence(timeout: 15))
+        tag.tap()
+        XCTAssertTrue(filtered.waitForExistence(timeout: 5))
+        filtered.buttons.firstMatch.tap()
+        XCTAssertTrue(comment.waitForExistence(timeout: 5))
+    }
+
     func testLatestLobstersStoryDisplaysCommentsAndReplies() throws {
         _ = try localBaseURL()
         let app = configuredApplication()

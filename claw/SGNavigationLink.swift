@@ -6,23 +6,34 @@ struct SGNavigationLink<Content, Destination>: View where Destination: View, Con
     let destination:Destination?
     let content: () -> Content
     let withChevron: Bool
+    private let usesButton: Bool
     
     @State private var isLinkActive:Bool = false
     
-    init(destination: Destination, title: String = "", withChevron: Bool = true, @ViewBuilder content: @escaping () -> Content) {
+    init(
+        destination: Destination,
+        title: String = "",
+        withChevron: Bool = true,
+        usesButton: Bool = false,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.withChevron = withChevron
+        self.usesButton = usesButton
         self.content = content
         self.destination = destination
     }
     
     var body: some View {
-        // Need the ZStack so the navigation link can expand the whole cell
-        ZStack(alignment: .leading) {
-            navigationLink
-            content()
-        }
-        .onTapGesture {
-            self.pushHiddenNavLink()
+        if usesButton {
+            Button(action: pushHiddenNavLink, label: content)
+                .background { navigationLink.buttonStyle(.plain) }
+        } else {
+            // Need the ZStack so the navigation link can expand the whole cell
+            ZStack(alignment: .leading) {
+                navigationLink
+                content()
+            }
+            .onTapGesture(perform: pushHiddenNavLink)
         }
     }
     
