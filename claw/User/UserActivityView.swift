@@ -100,7 +100,7 @@ private struct UserCommentRow: View {
                     Text(date, format: .relative(presentation: .numeric))
                         .font(style: .caption).foregroundStyle(.secondary)
                 }
-                let html = HTMLView(html: comment.html)
+                let html = HTMLView(html: comment.html, pageURL: comment.url)
                 html
                 ForEach(html.links, id: \.self) { link in
                     URLView(link: link, pageURL: comment.url)

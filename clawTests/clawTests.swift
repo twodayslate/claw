@@ -479,6 +479,28 @@ class clawTests: XCTestCase {
         XCTAssertEqual(comment.usernameColor(isAuthor: false), .secondary)
     }
 
+    func testStoryHTMLParserPreservesMergedDescriptionsAndCodeSpacing() throws {
+        let html = """
+        <ol class="stories"><li class="story" data-shortid="merged">
+          <span class="link"><a class="u-url" href="/s/merged">Combined story</a></span>
+        </li></ol>
+        <div class="story_content"><div class="story_text"><p>First</p></div></div>
+        <div class="story_content"><div class="story_text"><p>Second</p></div></div>
+        <ol class="comments"><li class="comments_subtree">
+          <div class="comment" data-shortid="sample">
+            <div class="comment_text"><p><code>a  b</code></p><pre><code>one
+              two
+        </code></pre></div>
+          </div>
+        </li></ol>
+        """
+        let page = URL(string: "http://localhost:3049/s/merged")!
+        let story = try StoryHTMLParser.parse(html, pageURL: page)
+        XCTAssertEqual(story.description, "<p>First</p><hr><p>Second</p>")
+        let comment = try XCTUnwrap(story.comments.first)
+        XCTAssertEqual(comment.comment, "<p><code>a  b</code></p><pre><code>one\n      two\n</code></pre>")
+    }
+
     func testStoryHTMLParserRecognizesSelfPost() throws {
         let html = """
         <ol class="stories">
@@ -2412,5 +2434,132 @@ extension clawTests {
             XCTAssertEqual(comment.can_vote, false)
             XCTAssertEqual(comment.can_reply, false)
         }
+    }
+}
+
+@MainActor
+final class HTMLDocumentTests: XCTestCase {
+    private let page = URL(string: "http://localhost:3049/s/example/story")!
+
+    private func render(_ html: String) -> NSAttributedString {
+        HTMLDocument.parse(html).attributedText(pageURL: page, fontSize: 17)
+    }
+
+    func testCommentBodyOnlyInterceptsActualLinkGlyphs() {
+        let view = HTMLText.makeTextView()
+        view.frame = CGRect(x: 0, y: 0, width: 300, height: 180)
+        view.attributedText = render("<p>Read <a href='/~test'><strong>this</strong></a></p><pre><code>example</code></pre>")
+        view.layoutIfNeeded()
+        func hits(_ index: Int) -> Bool {
+            let glyph = view.layoutManager.glyphIndexForCharacter(at: index)
+            let rect = view.layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1),
+                                                       in: view.textContainer)
+            return view.point(inside: CGPoint(x: rect.midX, y: rect.midY), with: nil)
+        }
+        XCTAssertTrue(hits(0))
+        view.allowsTextSelection = false
+        XCTAssertFalse(hits(0))
+        XCTAssertTrue(hits(5))
+        XCTAssertFalse(hits(10))
+        XCTAssertFalse(view.point(inside: CGPoint(x: 290, y: 10), with: nil))
+    }
+
+    func testSelectionCrossesCodeProseAndCode() throws {
+        let view = HTMLText.makeTextView()
+        let html = """
+        <pre><code>if ready {
+            start()
+        }
+        </code></pre>
+        <p>Select 👨‍👩‍👧‍👦 this <strong>middle</strong> paragraph too.</p>
+        <pre><code>print(&quot;second  block&quot;)
+        </code></pre>
+        """
+        view.attributedText = render(html)
+        XCTAssertTrue(view.isSelectable)
+        XCTAssertFalse(view.isEditable)
+        XCTAssertFalse(view.isScrollEnabled)
+        let text = view.attributedText.string as NSString
+        let first = text.range(of: "ready")
+        let last = text.range(of: "second  block")
+        XCTAssertNotEqual(first.location, NSNotFound)
+        XCTAssertNotEqual(last.location, NSNotFound)
+        view.selectedRange = NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+        let selection = try XCTUnwrap(view.selectedTextRange)
+        XCTAssertEqual(view.text(in: selection), """
+        ready {
+            start()
+        }
+        Select 👨‍👩‍👧‍👦 this middle paragraph too.
+        print("second  block
+        """)
+    }
+
+    func testInlineCodeIsMonospacedWithoutBackground() throws {
+        let result = render("<p>Use <code>start()</code> here.</p>")
+        let font = try XCTUnwrap(result.attribute(.font, at: 4, effectiveRange: nil) as? UIFont)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace))
+        XCTAssertNil(result.attribute(.backgroundColor, at: 4, effectiveRange: nil))
+    }
+
+    func testPreviewCodeAndNestedFormatting() throws {
+        let result = render("""
+        <p>Here’s an edge case:</p>
+        <pre><code>**Bold and *Italic***
+        </code></pre>
+        <p>which renders as <strong>Bold and <em>Italic</em></strong>.</p>
+        """)
+        XCTAssertEqual(result.string, "Here’s an edge case:\n**Bold and *Italic***\nwhich renders as Bold and Italic.")
+        let font = try XCTUnwrap(result.attribute(.font, at: result.length - 2, effectiveRange: nil) as? UIFont)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains([.traitBold, .traitItalic]))
+    }
+
+    func testPreservesWhitespaceAndLiteralCodeWithoutInterpretingMarkdown() {
+        let result = render("""
+        <p><strong><em>A</em> <s>B</s></strong>&nbsp;C<br> next<br><br>line</p>
+        <pre><code>\t&lt;ret&gt;  &amp; **literal**
+
+          indented
+        </code></pre><p>End</p>
+        """)
+        XCTAssertEqual(result.string, "A B\u{a0}C\nnext\n\nline\n\t<ret>  & **literal**\n\n  indented\nEnd")
+        XCTAssertNotNil(result.attribute(.strikethroughStyle, at: 2, effectiveRange: nil))
+    }
+
+    func testFormattedAndRepeatedLinksKeepDestinations() {
+        let html = """
+        <p><strong><a href="../next">A &amp; B</a> <a href="../next">A &amp; B</a></strong>
+        <a href="#reply"><code>foo[1]</code></a></p>
+        """
+        let result = render(html)
+        XCTAssertEqual(result.string, "A & B A & B foo[1]")
+        XCTAssertEqual(HTMLDocument.parse(html).links.count, 2)
+        for offset in [0, 6] {
+            XCTAssertEqual(result.attribute(.link, at: offset, effectiveRange: nil) as? URL,
+                           URL(string: "http://localhost:3049/s/next"))
+        }
+        XCTAssertNil(result.attribute(.link, at: 5, effectiveRange: nil))
+        XCTAssertEqual(result.attribute(.link, at: result.length - 1, effectiveRange: nil) as? URL,
+                       URL(string: page.absoluteString + "#reply"))
+    }
+
+    func testNestedListsAndQuotedParagraphs() {
+        let result = render("""
+        <blockquote><ol start="3"><li><p>Third</p><ul><li>Inside</li></ul></li>
+        <li>Fourth</li><li value="9">Last</li></ol></blockquote><p>After</p>
+        """)
+        XCTAssertEqual(result.string, "3.\tThird\n•\tInside\n4.\tFourth\n9.\tLast\nAfter")
+    }
+
+    func testImageFallbackAndUnknownMarkup() {
+        let result = render("""
+        <p><span>Before</span> <img src="/plot.png" alt="chart"></p><hr>
+        <p><a href="javascript:void(0)">After</a></p>
+        """)
+        XCTAssertEqual(result.string, "Before chart\n────────\nAfter")
+        XCTAssertEqual(result.attribute(.link, at: 7, effectiveRange: nil) as? URL,
+                       URL(string: "http://localhost:3049/plot.png"))
+        XCTAssertNil(result.attribute(.link, at: result.length - 1, effectiveRange: nil))
+        XCTAssertEqual(render("").length, 0)
     }
 }

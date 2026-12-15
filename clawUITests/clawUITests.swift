@@ -376,7 +376,7 @@ class clawUITests: XCTestCase {
         // A successfully loaded header alone does not prove comments loaded.
         // Exercise the actual fetcher and native comment rendering for #73.
         for body in ["Parser parent body.", "Parser child body.", "Parser second root body."] {
-            let comment = app.staticTexts[body]
+            let comment = renderedText(body, in: app)
             if !comment.waitForExistence(timeout: 15) {
                 scroll(app.scrollViews.firstMatch, untilHittable: comment)
             }
@@ -451,7 +451,7 @@ class clawUITests: XCTestCase {
         let story = app.staticTexts["Claw comment depth regression fixture"]
         XCTAssertTrue(story.waitForExistence(timeout: 10))
         story.tap()
-        XCTAssertTrue(app.staticTexts["Depth 0 comment"].waitForExistence(timeout: 15))
+        XCTAssertTrue(renderedText("Depth 0 comment", in: app).waitForExistence(timeout: 15))
 
         func reveal(_ element: XCUIElement) {
             for _ in 0..<12 {
@@ -465,44 +465,44 @@ class clawUITests: XCTestCase {
         reveal(firstContinuation)
         XCTAssertTrue(firstContinuation.label.contains("7 more comments"), firstContinuation.label)
         XCTAssertGreaterThanOrEqual(firstContinuation.frame.height, 44)
-        XCTAssertFalse(app.staticTexts["Depth 4 comment"].exists)
+        XCTAssertFalse(renderedText("Depth 4 comment", in: app).exists)
         XCTAssertFalse(app.buttons["continue-thread-leaf3"].exists)
-        let originalIndent = app.staticTexts["Depth 3 comment"].frame.minX
+        let originalIndent = renderedText("Depth 3 comment", in: app).frame.minX
         firstContinuation.tap()
 
         XCTAssertTrue(app.navigationBars["Thread"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Depth 3 comment"].exists)
-        XCTAssertLessThan(app.staticTexts["Depth 3 comment"].frame.minX, originalIndent)
-        XCTAssertTrue(app.staticTexts["Depth 4 comment"].exists)
-        XCTAssertFalse(app.staticTexts["Depth 7 comment"].exists)
+        XCTAssertTrue(renderedText("Depth 3 comment", in: app).exists)
+        XCTAssertLessThan(renderedText("Depth 3 comment", in: app).frame.minX, originalIndent)
+        XCTAssertTrue(renderedText("Depth 4 comment", in: app).exists)
+        XCTAssertFalse(renderedText("Depth 7 comment", in: app).exists)
 
         let secondContinuation = app.buttons["continue-thread-depth6"]
         reveal(secondContinuation)
         XCTAssertTrue(secondContinuation.label.contains("3 more comments"), secondContinuation.label)
         secondContinuation.tap()
-        XCTAssertTrue(app.staticTexts["Depth 6 comment"].waitForExistence(timeout: 5))
-        app.staticTexts["Depth 6 comment"].tap()
+        XCTAssertTrue(renderedText("Depth 6 comment", in: app).waitForExistence(timeout: 5))
+        renderedText("Depth 6 comment", in: app).tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"),
-            object: app.staticTexts["Depth 7 comment"])], timeout: 5), .completed)
+            object: renderedText("Depth 7 comment", in: app))], timeout: 5), .completed)
         // The context comment remains available through its header when collapsed.
         app.buttons["toggle-comment-depth6"].tap()
-        XCTAssertTrue(app.staticTexts["Depth 7 comment"].waitForExistence(timeout: 5))
-        reveal(app.staticTexts["Depth 9 comment"])
+        XCTAssertTrue(renderedText("Depth 7 comment", in: app).waitForExistence(timeout: 5))
+        reveal(renderedText("Depth 9 comment", in: app))
         XCTAssertFalse(app.buttons["continue-thread-depth9"].exists)
 
         app.navigationBars.buttons.firstMatch.tap()
-        reveal(app.staticTexts["Sibling reply at depth 4"])
+        reveal(renderedText("Sibling reply at depth 4", in: app))
         app.navigationBars.buttons.firstMatch.tap()
-        reveal(app.staticTexts["Independent root comment"])
-        reveal(app.staticTexts["Short branch depth 3"])
+        reveal(renderedText("Independent root comment", in: app))
+        reveal(renderedText("Short branch depth 3", in: app))
         XCTAssertFalse(app.buttons["continue-thread-leaf3"].exists)
         let singleContinuation = app.buttons["continue-thread-single3"]
         reveal(singleContinuation)
         XCTAssertTrue(singleContinuation.label.contains("1 more comment"), singleContinuation.label)
         XCTAssertFalse(singleContinuation.label.contains("1 more comments"), singleContinuation.label)
         singleContinuation.tap()
-        XCTAssertTrue(app.staticTexts["Single reply branch depth 4"].waitForExistence(timeout: 5))
+        XCTAssertTrue(renderedText("Single reply branch depth 4", in: app).waitForExistence(timeout: 5))
     }
 
     func testCommentContinuationReplyPresentsComposerWithoutNavigatingBack() throws {
@@ -514,14 +514,14 @@ class clawUITests: XCTestCase {
         let story = app.staticTexts["Claw comment depth regression fixture"]
         XCTAssertTrue(story.waitForExistence(timeout: 10))
         story.tap()
-        XCTAssertTrue(app.staticTexts["Depth 0 comment"].waitForExistence(timeout: 15))
+        XCTAssertTrue(renderedText("Depth 0 comment", in: app).waitForExistence(timeout: 15))
 
         let continuation = app.buttons["continue-thread-depth3"]
         reveal(continuation, in: app)
         continuation.tap()
         XCTAssertTrue(app.navigationBars["Thread"].waitForExistence(timeout: 5))
 
-        let contextComment = app.staticTexts["Depth 3 comment"]
+        let contextComment = renderedText("Depth 3 comment", in: app)
         contextComment.press(forDuration: 1.5)
         let contextReply = app.buttons["Reply"].firstMatch
         XCTAssertTrue(contextReply.waitForExistence(timeout: 5))
@@ -552,10 +552,14 @@ class clawUITests: XCTestCase {
         XCTFail("Could not reveal \(element)")
     }
 
+    private func renderedText(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.textViews.matching(NSPredicate(format: "value == %@", text)).firstMatch
+    }
+
     private func assertVisibleComment(_ text: String, in app: XCUIApplication) {
         // The full discussion behind an iPad sheet can retain a second copy of
         // the same lazy row. Check the visible copy, not the first AX match.
-        let matches = app.staticTexts.matching(NSPredicate(format: "label == %@", text))
+        let matches = app.textViews.matching(NSPredicate(format: "value == %@", text))
         let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             matches.allElementsBoundByIndex.contains { $0.isHittable }
         }, object: nil)
@@ -572,18 +576,18 @@ class clawUITests: XCTestCase {
         let story = app.staticTexts["Claw comment depth regression fixture"]
         XCTAssertTrue(story.waitForExistence(timeout: 10))
         story.tap()
-        XCTAssertTrue(app.staticTexts["Depth 0 comment"].waitForExistence(timeout: 15))
+        XCTAssertTrue(renderedText("Depth 0 comment", in: app).waitForExistence(timeout: 15))
         if app.frame.width < 700 {
             reveal(app.buttons["continue-thread-depth3"], in: app)
-            XCTAssertFalse(app.staticTexts["Depth 4 comment"].exists)
+            XCTAssertFalse(renderedText("Depth 4 comment", in: app).exists)
             XCUIDevice.shared.orientation = .landscapeLeft
-            reveal(app.staticTexts["Depth 4 comment"], in: app)
+            reveal(renderedText("Depth 4 comment", in: app), in: app)
             XCTAssertFalse(app.buttons["continue-thread-depth3"].exists)
             XCUIDevice.shared.orientation = .portrait
             reveal(app.buttons["continue-thread-depth3"], in: app)
-            XCTAssertFalse(app.staticTexts["Depth 4 comment"].exists)
+            XCTAssertFalse(renderedText("Depth 4 comment", in: app).exists)
         } else {
-            reveal(app.staticTexts["Depth 9 comment"], in: app)
+            reveal(renderedText("Depth 9 comment", in: app), in: app)
             XCTAssertFalse(app.buttons["continue-thread-depth3"].exists)
         }
     }
@@ -612,31 +616,31 @@ class clawUITests: XCTestCase {
         let story = app.staticTexts["Claw comment depth regression fixture"]
         XCTAssertTrue(story.waitForExistence(timeout: 10))
         story.tap()
-        XCTAssertTrue(app.staticTexts["Depth 0 comment"].waitForExistence(timeout: 15))
+        XCTAssertTrue(renderedText("Depth 0 comment", in: app).waitForExistence(timeout: 15))
         let internalLink = app.buttons["link-card-/c/depth4"]
         reveal(internalLink, in: app)
         internalLink.tap()
         XCTAssertTrue(app.staticTexts["Linked comment"].waitForExistence(timeout: 10))
         assertVisibleComment("Depth 4 comment", in: app)
-        XCTAssertFalse(app.staticTexts["Depth 0 comment"].isHittable)
+        XCTAssertFalse(renderedText("Depth 0 comment", in: app).isHittable)
         if app.frame.width < 700 {
             reveal(app.buttons["continue-thread-depth7"], in: app)
             app.buttons["continue-thread-depth7"].tap()
-            reveal(app.staticTexts["Depth 9 comment"], in: app)
+            reveal(renderedText("Depth 9 comment", in: app), in: app)
         }
 
         // Replace an already-open thread with another comment in the same story.
         app.open(wrapped(try XCTUnwrap(URL(string: storyURL + "#c_depth9"))))
         assertVisibleComment("Depth 9 comment", in: app)
         XCTAssertTrue(app.staticTexts["Linked comment"].exists)
-        XCTAssertFalse(app.staticTexts["Depth 4 comment"].isHittable)
+        XCTAssertFalse(renderedText("Depth 4 comment", in: app).isHittable)
         app.buttons["View all comments"].tap()
         XCTAssertTrue(app.staticTexts["Claw comment depth regression fixture"].waitForExistence(timeout: 5))
 
         app.open(wrapped(base.appendingPathComponent("c/depth7")))
         assertVisibleComment("Depth 7 comment", in: app)
         XCTAssertTrue(app.staticTexts["Linked comment"].exists)
-        XCTAssertFalse(app.staticTexts["Depth 0 comment"].isHittable)
+        XCTAssertFalse(renderedText("Depth 0 comment", in: app).isHittable)
 
         app.open(wrapped(try XCTUnwrap(URL(string: storyURL + "#c_missing"))))
         XCTAssertTrue(app.staticTexts["Comment unavailable"].waitForExistence(timeout: 10))
@@ -659,7 +663,7 @@ class clawUITests: XCTestCase {
         let profileLink = app.buttons["link-card-/~test"]
         XCTAssertTrue(profileLink.waitForExistence(timeout: 5))
         profileLink.tap()
-        XCTAssertTrue(app.staticTexts["Claw native profile destination."].waitForExistence(timeout: 30))
+        XCTAssertTrue(renderedText("Claw native profile destination.", in: app).waitForExistence(timeout: 30))
         XCTAssertTrue(app.staticTexts["Stories"].exists)
 
         try openLocalStory("lnksrc", in: app)
@@ -667,7 +671,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(legacyProfile.waitForExistence(timeout: 30))
         reveal(legacyProfile, in: app)
         legacyProfile.tap()
-        XCTAssertTrue(app.staticTexts["Claw native profile destination."].waitForExistence(timeout: 30))
+        XCTAssertTrue(renderedText("Claw native profile destination.", in: app).waitForExistence(timeout: 30))
 
         // The title/domain/chevron action must use the same native URL routing.
         try openLocalStory("lnksrc", in: app)
@@ -679,12 +683,12 @@ class clawUITests: XCTestCase {
         let openStory = app.buttons["Open story"]
         XCTAssertTrue(openStory.waitForExistence(timeout: 30))
         openStory.tap()
-        XCTAssertTrue(app.staticTexts["Claw native profile destination."].waitForExistence(timeout: 30))
+        XCTAssertTrue(renderedText("Claw native profile destination.", in: app).waitForExistence(timeout: 30))
 
         var wrapper = URLComponents(string: "claw://open")!
         wrapper.queryItems = [URLQueryItem(name: "url", value: try localBaseURL().absoluteString + "/u/test")]
         app.open(try XCTUnwrap(wrapper.url))
-        XCTAssertTrue(app.staticTexts["Claw native profile destination."].waitForExistence(timeout: 30))
+        XCTAssertTrue(renderedText("Claw native profile destination.", in: app).waitForExistence(timeout: 30))
         XCTAssertFalse(app.webViews.firstMatch.exists)
     }
 
@@ -800,7 +804,7 @@ class clawUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
         XCTAssertTrue(share.waitForNonExistence(timeout: 5))
         link.tap()
-        XCTAssertTrue(app.staticTexts["Claw native profile destination."].waitForExistence(timeout: 30))
+        XCTAssertTrue(renderedText("Claw native profile destination.", in: app).waitForExistence(timeout: 30))
     }
 
     func testCommentLinkPreviewOpensProfile() throws {
@@ -815,7 +819,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
         preview.tap()
         XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Claw native profile destination."].waitForExistence(timeout: 30))
+        XCTAssertTrue(renderedText("Claw native profile destination.", in: app).waitForExistence(timeout: 30))
         XCTAssertTrue(app.staticTexts["Stories"].isHittable)
         app.buttons["Close"].tap()
         XCTAssertTrue(link.waitForExistence(timeout: 10))
@@ -849,17 +853,41 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 30))
     }
 
+    func testCommentGesturesAcrossCodeAndProse() throws {
+        let app = configuredApplication()
+        try openLocalStory("lnkctx", in: app)
+        let body = app.textViews["comment-body-selblk"]
+        XCTAssertTrue(body.waitForExistence(timeout: 30))
+        reveal(body, in: app)
+        XCTAssertEqual(body.value as? String, """
+        if ready {
+            start()
+        }
+        Select this middle paragraph too.
+        print("second  block")
+        """)
+        let toggle = app.buttons["toggle-comment-selblk"]
+        body.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.08)).tap()
+        XCTAssertTrue(body.waitForNonExistence(timeout: 5))
+        toggle.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        body.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.9)).press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Share"].waitForExistence(timeout: 5))
+        app.buttons["Collapse"].tap()
+        XCTAssertTrue(body.waitForNonExistence(timeout: 5))
+    }
+
     func testCommentAndLinkContextMenusStaySeparate() throws {
         let app = configuredApplication()
         try openLocalStory("lnkctx", in: app)
-        let body = app.staticTexts["Claw link menu comment."]
-        let reply = app.staticTexts["Claw link menu reply."]
+        let body = app.textViews["comment-body-lnkcom"]
+        let reply = app.textViews["comment-body-lnkrpl"]
         let toggle = app.buttons["toggle-comment-lnkcom"]
         XCTAssertTrue(body.waitForExistence(timeout: 30))
         XCTAssertTrue(reply.exists)
 
-        // The comment body's existing menu still shares and collapses the comment.
-        body.press(forDuration: 1)
+        // Press the prose above the inline link.
+        body.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2)).press(forDuration: 1)
         XCTAssertTrue(app.buttons["Share"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Collapse"].exists)
         let liftedComment = app.otherElements["Preview"]
@@ -922,7 +950,7 @@ class clawUITests: XCTestCase {
         let story = app.staticTexts["Claw comment depth regression fixture"]
         XCTAssertTrue(story.waitForExistence(timeout: 10))
         story.tap()
-        XCTAssertTrue(app.staticTexts["Depth 0 comment"].waitForExistence(timeout: 15))
+        XCTAssertTrue(renderedText("Depth 0 comment", in: app).waitForExistence(timeout: 15))
         let continuation = app.buttons["continue-thread-depth3"]
         reveal(continuation, in: app)
         continuation.tap()
@@ -1168,10 +1196,10 @@ extension clawUITests {
         let picker = app.segmentedControls["user-activity-picker"]
         scroll(scrollView, untilHittable: picker)
         picker.buttons["Comments"].tap()
-        let privateText = app.staticTexts["Moderator-only profile comment for sign-out."]
+        let privateText = renderedText("Moderator-only profile comment for sign-out.", in: app)
         scroll(scrollView, untilHittable: privateText)
         XCTAssertTrue(privateText.waitForExistence(timeout: 15))
-        let publicText = app.staticTexts["Public profile comment for sign-out."]
+        let publicText = renderedText("Public profile comment for sign-out.", in: app)
         scroll(scrollView, untilHittable: publicText)
         XCTAssertTrue(privateText.isHittable, "Both comment bodies must be visible before sign-out")
         captureProfile("Moderator comment before sign-out", app: app)

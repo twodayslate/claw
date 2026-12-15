@@ -315,11 +315,9 @@ struct StoryView: View {
                 .font(style: .subheadline)
             }, rowContent: { comment, composer in
                 VStack(alignment: .leading, spacing: 8.0) {
-                    let html = HTMLView(html: comment.comment.trimmingCharacters(in: .whitespacesAndNewlines))
-                    HStack {
-                        html
-                        Spacer(minLength: 0) // need this cause there is a Vstack with center alignment somewhere
-                    }
+                    let html = HTMLView(html: comment.comment, pageURL: resolvedStoryURL, allowsTextSelection: false)
+                    html
+                        .accessibilityIdentifier("comment-body-\(comment.id)")
                     ForEach(html.links, id: \.self) { link in
                         URLView(link: link, pageURL: resolvedStoryURL)
                             .environmentObject(urlToOpen)
