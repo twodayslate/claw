@@ -355,11 +355,22 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["test"].waitForExistence(timeout: 5))
     }
 
+    private func revealInStoryFeed(_ element: XCUIElement, in app: XCUIApplication) {
+        // Placeholder rows are disabled. Wait for real content before scrolling
+        // since the lazy stack may not have created the target row yet.
+        let loadedTag = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'story-tag-' AND enabled == true"
+        )).firstMatch
+        XCTAssertTrue(loadedTag.waitForExistence(timeout: 30))
+        reveal(element, in: app)
+    }
+
     func testFeedTagKeepsStoryShareMenu() throws {
         _ = try localBaseURL()
         let app = configuredApplication()
         app.launch()
         selectTab("Newest", in: app)
+        revealInStoryFeed(app.buttons["story-tag-lnkusr-test"], in: app)
         assertStoryShareMenuOnTag(in: app)
     }
 
@@ -390,18 +401,16 @@ class clawUITests: XCTestCase {
         selectTab("Newest", in: app)
 
         let title = app.staticTexts["Claw Parser Compatibility Fixture"].firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 15))
-        scroll(app.scrollViews.firstMatch, untilHittable: title)
+        revealInStoryFeed(title, in: app)
         let rowPrefix = "story-row-"
         XCTAssertTrue(title.identifier.hasPrefix(rowPrefix))
         let storyID = title.identifier.dropFirst(rowPrefix.count)
         let tag = app.buttons["story-tag-\(storyID)-test"]
         let filtered = app.navigationBars["test"]
-        XCTAssertTrue(tag.waitForExistence(timeout: 5))
-        scroll(app.scrollViews.firstMatch, untilHittable: tag)
+        reveal(tag, in: app)
         tag.tap()
         XCTAssertTrue(filtered.waitForExistence(timeout: 5))
-        XCTAssertTrue(title.waitForExistence(timeout: 15))
+        revealInStoryFeed(title, in: app)
         filtered.buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Newest"].waitForExistence(timeout: 5))
 
