@@ -21,8 +21,7 @@ struct TagView: View {
     var body: some View {
         SGNavigationLink(
             destination: TagStoryView(tags: [tag]),
-            withChevron: false,
-            usesButton: true
+            presentation: .button
         ) {
             Text(tag)
                 .font(style: .footnote)
@@ -42,7 +41,8 @@ struct TagView: View {
 // /t/<tag>.json
 
 struct TagList: View {
-    var tags: [String]
+    let storyID: String
+    let tags: [String]
     
     @State private var scrollViewSize: CGSize = .zero
     @State private var contentSize: CGSize = .zero
@@ -54,6 +54,7 @@ struct TagList: View {
             HStack(spacing: 2) {
                 ForEach(tags, id: \.self) { tag in
                     TagView(tag: tag)
+                        .accessibilityIdentifier("story-tag-\(storyID)-\(tag)")
                 }
             }
             .readSize($contentSize)
@@ -114,11 +115,11 @@ struct TagView_Previews: PreviewProvider {
         Group {
             TagView(tag: "ios")
                 .padding()
-            TagList(tags: ["programming", "philosophy", "video", "ask", "meta"])
+            TagList(storyID: "preview", tags: ["programming", "philosophy", "video", "ask", "meta"])
                 .frame(width: 200, alignment: .leading)
                 .padding()
             ZStack {
-                TagList(tags: ["show", "ios", "video", "ask", "meta"])
+                TagList(storyID: "preview", tags: ["show", "ios", "video", "ask", "meta"])
             }
             .padding()
             .background(Color(UIColor.systemBackground))

@@ -3,54 +3,58 @@ import SwiftUI
 
 // Note: chevron appears in lists
 struct SGNavigationLink<Content, Destination>: View where Destination: View, Content: View {
-    let destination:Destination?
-    let content: () -> Content
-    let withChevron: Bool
-    private let usesButton: Bool
-    
-    @State private var isLinkActive:Bool = false
-    
+    enum Presentation {
+        case row
+        case inline
+        case button
+    }
+
+    private let destination: Destination
+    private let presentation: Presentation
+    private let content: () -> Content
+
+    @State private var isLinkActive = false
+
     init(
         destination: Destination,
-        title: String = "",
-        withChevron: Bool = true,
-        usesButton: Bool = false,
+        presentation: Presentation = .row,
         @ViewBuilder content: @escaping () -> Content
     ) {
-        self.withChevron = withChevron
-        self.usesButton = usesButton
-        self.content = content
         self.destination = destination
+        self.presentation = presentation
+        self.content = content
     }
-    
+
     var body: some View {
-        if usesButton {
-            Button(action: pushHiddenNavLink, label: content)
-                .background { navigationLink.buttonStyle(.plain) }
-        } else {
-            // Need the ZStack so the navigation link can expand the whole cell
+        switch presentation {
+        case .button:
+            Button(action: activate, label: content)
+                .background { hiddenLink.buttonStyle(.plain) }
+        case .row, .inline:
             ZStack(alignment: .leading) {
-                navigationLink
+                if presentation == .row {
+                    // Expand the link across the cell and show the list chevron.
+                    NavigationLink(destination: destination, isActive: $isLinkActive) {
+                        Color.clear
+                    }
+                } else {
+                    hiddenLink
+                }
                 content()
             }
-            .onTapGesture(perform: pushHiddenNavLink)
+            .onTapGesture(perform: activate)
         }
     }
-    
-    @ViewBuilder var navigationLink: some View {
-        if self.withChevron {
-            NavigationLink(destination: destination, isActive: $isLinkActive){
-                Color.clear
-            }
-        } else {
-            NavigationLink(destination: destination, isActive: $isLinkActive){
-                EmptyView()
-            }.hidden()
+
+    private var hiddenLink: some View {
+        NavigationLink(destination: destination, isActive: $isLinkActive) {
+            EmptyView()
         }
+        .hidden()
     }
-    
-    func pushHiddenNavLink(){
-        self.isLinkActive = true
+
+    private func activate() {
+        isLinkActive = true
     }
 }
 
@@ -66,7 +70,7 @@ struct SGNavigationLink_Previews: PreviewProvider {
             }
             NavigationView {
                 List {
-                    SGNavigationLink(destination: Text("Hello World"), withChevron: false) {
+                    SGNavigationLink(destination: Text("Hello World"), presentation: .inline) {
                         Text("Button without Chevron")
                     }
                 }

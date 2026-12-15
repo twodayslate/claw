@@ -364,9 +364,13 @@ class clawUITests: XCTestCase {
         let title = app.staticTexts["Claw Parser Compatibility Fixture"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 15))
         scroll(app.scrollViews.firstMatch, untilHittable: title)
-        let tag = app.buttons["test"].firstMatch
+        let rowPrefix = "story-row-"
+        XCTAssertTrue(title.identifier.hasPrefix(rowPrefix))
+        let storyID = title.identifier.dropFirst(rowPrefix.count)
+        let tag = app.buttons["story-tag-\(storyID)-test"]
         let filtered = app.navigationBars["test"]
         XCTAssertTrue(tag.waitForExistence(timeout: 5))
+        scroll(app.scrollViews.firstMatch, untilHittable: tag)
         tag.tap()
         XCTAssertTrue(filtered.waitForExistence(timeout: 5))
         XCTAssertTrue(title.waitForExistence(timeout: 15))

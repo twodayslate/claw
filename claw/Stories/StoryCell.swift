@@ -44,11 +44,11 @@ struct StoryCell: View {
                             .foregroundColor(Color.secondary)
                     }
                     if settings.layout > .compact {
-                        TagList(tags: story.tags)
+                        TagList(storyID: story.short_id, tags: story.tags)
                     }
                     HStack {
                         if !story.submitter_user.isEmpty {
-                            SGNavigationLink(destination: UserView(story.submitter_user), withChevron: false) {
+                            SGNavigationLink(destination: UserView(story.submitter_user), presentation: .inline) {
                                 Text("via ").foregroundColor(Color.secondary) +
                                 Text(story.submitter_user)
                                     .foregroundColor(story.user_is_author == true ? .blue : .gray) +
@@ -60,7 +60,7 @@ struct StoryCell: View {
                             Text(story.time_ago).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        SGNavigationLink(destination: StoryView(story), withChevron: false) {
+                        SGNavigationLink(destination: StoryView(story), presentation: .inline) {
                             if story.comment_count_is_unavailable == true {
                                 Text("Comments").foregroundColor(.secondary)
                             } else if story.comment_count == 1 {
