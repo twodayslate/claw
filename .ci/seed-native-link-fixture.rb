@@ -41,3 +41,5 @@ reply.assign_attributes(story: story, user: user, parent_comment: comment,
   comment: "Claw link menu reply.")
 reply.save!
 reply.update_columns(short_id: "lnkrpl")
+link_story("lnkweb", "Claw web preview source", user, tag,
+  description: "[About this site](/about)")

@@ -14,6 +14,7 @@ struct StoryView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject var story = StoryFetcher()
     @Environment(\.openURL) private var openURL
+    @Environment(\.isLinkPreview) private var isLinkPreview
     @State private var showsAllComments = false
 
     private var focusedCommentID: String? {
@@ -201,7 +202,9 @@ struct StoryView: View {
                 self.story.short_id = self.short_id
                 self.story.pageURL = self.commentsURL
                 await loadStory(onlyIfEmpty: true)
-                guard !Task.isCancelled, let loadedStory = self.story.story else { return }
+            }
+            .task(id: isLinkPreview ? nil : story.story?.short_id) {
+                guard !isLinkPreview, let loadedStory = story.story else { return }
                 let contains = viewedItems.contains { element in
                     element.short_id == loadedStory.short_id && element.isStory
                 }

@@ -111,7 +111,7 @@ struct ContentView: View {
                                                 lobstersSession.preparePage(for: $0)
                                             }
                                         })
-        withEnvironment {
+        Group {
             TabView(selection: selection) {
                 NavigableTabViewItem(tabSelection: TabSelection.Hottest, content: {
                     HottestView()
@@ -211,6 +211,54 @@ struct ContentView: View {
         .onChange(of: sceneDelegate.pendingURL) { _, _ in
             handlePendingAppURL()
         }
+        .modifier(LinkPresentation(settings: settings, lobstersSession: lobstersSession,
+                                   observableSheet: observableSheet, urlToOpen: urlToOpen))
+    }
+
+    private func handleIncomingURL(_ url: URL) {
+        let openAction = {
+            observableSheet.sheet = ActiveSheet.destination(for: url)
+                ?? .url(LobstersLink.unwrap(url))
+        }
+
+        // If the share sheet is currently present, dismiss it. See #22.
+        if url.host == "open",
+           let shareSheet = (
+            (UIApplication.shared.windows.first?.rootViewController?
+                .presentedViewController as? SwiftUI.UIHostingController<SwiftUI.AnyView>)?
+                .children.first as? UIActivityViewController
+           ) {
+            shareSheet.dismiss(animated: true, completion: openAction)
+        } else if url.host == "open"
+                    && (observableSheet.sheet != nil || urlToOpen.url != nil) {
+            // Dismiss the current sheet before presenting the new route. See #22.
+            UIApplication.shared.windows.first?.rootViewController?
+                .presentedViewController?
+                .dismiss(animated: true, completion: openAction)
+        } else {
+            openAction()
+        }
+    }
+
+    private func handlePendingAppURL() {
+        guard let url = sceneDelegate.pendingURL else {
+            return
+        }
+        handleIncomingURL(url)
+        sceneDelegate.consume(url)
+    }
+
+}
+
+/// A committed preview has its own presenter for subsequent links and sheets.
+struct LinkPresentation: ViewModifier {
+    let settings: Settings
+    let lobstersSession: LobstersSession
+    @ObservedObject var observableSheet: ObservableActiveSheet
+    @ObservedObject var urlToOpen: ObservableURL
+
+    func body(content: Content) -> some View {
+        withEnvironment { content }
         .sheet(item: self.$observableSheet.sheet, content: { item in
             switch item {
             case .story(let id, let url):
@@ -252,7 +300,7 @@ struct ContentView: View {
         })
     }
 
-    func withEnvironment<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    private func withEnvironment<V: View>(@ViewBuilder _ content: () -> V) -> some View {
         content()
             .environment(settings)
             .environmentObject(lobstersSession)
@@ -263,39 +311,6 @@ struct ContentView: View {
             .environment(\.openURL, OpenURLAction { url in
                 return handleUrl(url)
             })
-    }
-
-    private func handleIncomingURL(_ url: URL) {
-        let openAction = {
-            observableSheet.sheet = ActiveSheet.destination(for: url)
-                ?? .url(LobstersLink.unwrap(url))
-        }
-
-        // If the share sheet is currently present, dismiss it. See #22.
-        if url.host == "open",
-           let shareSheet = (
-            (UIApplication.shared.windows.first?.rootViewController?
-                .presentedViewController as? SwiftUI.UIHostingController<SwiftUI.AnyView>)?
-                .children.first as? UIActivityViewController
-           ) {
-            shareSheet.dismiss(animated: true, completion: openAction)
-        } else if url.host == "open"
-                    && (observableSheet.sheet != nil || urlToOpen.url != nil) {
-            // Dismiss the current sheet before presenting the new route. See #22.
-            UIApplication.shared.windows.first?.rootViewController?
-                .presentedViewController?
-                .dismiss(animated: true, completion: openAction)
-        } else {
-            openAction()
-        }
-    }
-
-    private func handlePendingAppURL() {
-        guard let url = sceneDelegate.pendingURL else {
-            return
-        }
-        handleIncomingURL(url)
-        sceneDelegate.consume(url)
     }
 
     func handleUrl(_ url: URL) -> OpenURLAction.Result {
