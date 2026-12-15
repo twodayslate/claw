@@ -30,7 +30,7 @@ final class HTMLDocument: Sendable {
     }
 
     struct Block: Sendable {
-        let indent: Int
+        let listMarkers: [String]
         let quotes: Int
         let preformatted: Bool
         let marker: String?
@@ -74,7 +74,7 @@ final class HTMLDocument: Sendable {
         var blocks: [Block] = []
         var links: [HTMLLink] = []
         var seen = Set<HTMLLink>()
-        var indent = 0
+        var listMarkers: [String] = []
         var quotes = 0
         var marker: String?
         var preformatted = false
@@ -89,12 +89,14 @@ final class HTMLDocument: Sendable {
             atLineStart = true
         }
 
+        mutating func startBlock() {
+            current = Block(listMarkers: listMarkers, quotes: quotes, preformatted: preformatted, marker: marker)
+            marker = nil
+        }
+
         mutating func append(_ text: String, style: Style) {
             guard !text.isEmpty else { return }
-            if current == nil {
-                current = Block(indent: indent, quotes: quotes, preformatted: preformatted, marker: marker)
-                marker = nil
-            }
+            if current == nil { startBlock() }
             current?.runs.append(Run(text: text, style: style))
             atLineStart = text.hasSuffix("\n")
         }
@@ -188,18 +190,21 @@ final class HTMLDocument: Sendable {
                 quotes -= 1
                 return
             case "ul", "ol":
+                // A child list may be the first content of its parent item.
+                if marker != nil { startBlock() }
                 finish()
                 var number = Int((try? element.attr("start")) ?? "") ?? 1
-                indent += 1
                 for item in element.children() where item.tagName() == "li" {
                     number = Int((try? item.attr("value")) ?? "") ?? number
-                    marker = tag == "ol" ? "\(number)." : "•"
+                    let label = tag == "ol" ? "\(number)." : "•"
+                    listMarkers.append(label)
+                    marker = label
                     children(of: item, style: style)
+                    if marker != nil { startBlock() }
                     finish()
-                    marker = nil
+                    listMarkers.removeLast()
                     if number < Int.max { number += 1 }
                 }
-                indent -= 1
                 return
             case "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6":
                 finish()

@@ -2557,6 +2557,32 @@ final class HTMLDocumentTests: XCTestCase {
         XCTAssertEqual(result.string, "3.\tThird\n•\tInside\n4.\tFourth\n9.\tLast\nAfter")
     }
 
+    func testNestedListFirstPreservesParentAndSiblingMarkers() {
+        let result = render("""
+        <ol start="123"><li><ul><li>Nested</li></ul><p>Parent</p></li>
+        <li></li><li>Next</li></ol>
+        """)
+        XCTAssertEqual(result.string, "123.\n•\tNested\nParent\n124.\n125.\tNext")
+    }
+
+    private func paragraph(_ label: String, in result: NSAttributedString) throws -> NSParagraphStyle {
+        let index = try XCTUnwrap(result.string.range(of: label)?.lowerBound)
+        return try XCTUnwrap(result.attribute(.paragraphStyle, at: index.utf16Offset(in: result.string),
+                                              effectiveRange: nil) as? NSParagraphStyle)
+    }
+
+    func testWideListMarkerAlignsParagraphsAndNestedItems() throws {
+        let result = render("""
+        <ol start="123"><li><p>First</p><p>Second</p>
+        <ul><li>Child</li></ul><p>Last</p></li></ol>
+        """)
+        let column = try paragraph("First", in: result).headIndent
+        XCTAssertGreaterThan(column, 17 * 1.3)
+        for label in ["Second", "Child", "Last"] {
+            XCTAssertEqual(try paragraph(label, in: result).firstLineHeadIndent, column, accuracy: 0.01)
+        }
+    }
+
     func testListBreaksAndCodeLinesAlignWithItemText() throws {
         let result = render("""
         <ol start="123"><li>First<br>Second<br>Third</li>
@@ -2564,23 +2590,18 @@ final class HTMLDocumentTests: XCTestCase {
         two
         </code></pre></li></ol><p>After</p>
         """)
-        func paragraph(_ text: String) throws -> NSParagraphStyle {
-            let index = try XCTUnwrap(result.string.range(of: text)?.lowerBound)
-            return try XCTUnwrap(result.attribute(.paragraphStyle, at: index.utf16Offset(in: result.string),
-                                                  effectiveRange: nil) as? NSParagraphStyle)
-        }
         for (marker, lines) in [("123.", ["Second", "Third"]), ("124.", ["two"])] {
-            let first = try paragraph(marker)
+            let first = try paragraph(marker, in: result)
             XCTAssertLessThan(first.firstLineHeadIndent, first.headIndent)
             XCTAssertEqual(first.paragraphSpacing, 0)
             for line in lines {
-                let style = try paragraph(line)
+                let style = try paragraph(line, in: result)
                 XCTAssertEqual(style.firstLineHeadIndent, first.headIndent)
                 XCTAssertEqual(style.headIndent, first.headIndent)
             }
         }
-        XCTAssertEqual(try paragraph("Third").paragraphSpacing, 4)
-        XCTAssertEqual(try paragraph("After").firstLineHeadIndent, 0)
+        XCTAssertEqual(try paragraph("Third", in: result).paragraphSpacing, 4)
+        XCTAssertEqual(try paragraph("After", in: result).firstLineHeadIndent, 0)
     }
 
     func testImageFallbackAndUnknownMarkup() {

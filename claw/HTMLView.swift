@@ -32,22 +32,29 @@ extension HTMLDocument {
         let result = NSMutableAttributedString()
         let body = UIFont.systemFont(ofSize: fontSize)
         let code = UIFont.monospacedSystemFont(ofSize: fontSize - 1, weight: .regular)
-        for (index, block) in blocks.enumerated() where !block.runs.isEmpty {
+        var markerWidths: [String: CGFloat] = [:]
+        func markerWidth(_ marker: String) -> CGFloat {
+            if let width = markerWidths[marker] { return width }
+            let width = (marker as NSString).size(withAttributes: [.font: body]).width
+            let advance = max(fontSize * 1.3, ceil(width) + 5)
+            markerWidths[marker] = advance
+            return advance
+        }
+        for (index, block) in blocks.enumerated() where !block.runs.isEmpty || block.marker != nil {
             if result.length > 0 {
                 result.append(NSAttributedString(string: "\n", attributes: [.font: body]))
             }
             let start = result.length
             let paragraph = NSMutableParagraphStyle()
             let inset = CGFloat(min(block.quotes, 5)) * 12 + (block.preformatted ? 8 : 0)
-            let listWidth = fontSize * 1.3
-            paragraph.headIndent = inset + CGFloat(min(block.indent, 5)) * listWidth
+            // Continuation paragraphs and nested items share their ancestors' text columns.
+            paragraph.headIndent = block.listMarkers.suffix(5).reduce(inset) { $0 + markerWidth($1) }
             paragraph.firstLineHeadIndent = paragraph.headIndent
             if let marker = block.marker {
-                paragraph.firstLineHeadIndent -= listWidth
-                let width = (marker as NSString).size(withAttributes: [.font: body]).width
-                paragraph.headIndent = paragraph.firstLineHeadIndent + max(listWidth, ceil(width) + 5)
+                paragraph.firstLineHeadIndent -= markerWidth(marker)
                 paragraph.tabStops = [NSTextTab(textAlignment: .left, location: paragraph.headIndent)]
-                result.append(NSAttributedString(string: marker + "\t", attributes: [.font: body]))
+                let prefix = block.runs.isEmpty ? marker : marker + "\t"
+                result.append(NSAttributedString(string: prefix, attributes: [.font: body]))
             }
             for run in block.runs {
                 let style = run.style
@@ -85,7 +92,7 @@ extension HTMLDocument {
                 }
             }
             if index < blocks.count - 1 {
-                paragraph.paragraphSpacing = block.indent > 0 ? 4 : 10
+                paragraph.paragraphSpacing = block.listMarkers.isEmpty ? 10 : 4
             }
             result.addAttribute(.paragraphStyle, value: paragraph, range: lastLine)
             if block.quotes > 0 {

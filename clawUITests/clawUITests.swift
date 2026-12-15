@@ -651,6 +651,21 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Retry"].exists)
     }
 
+    func testFollowProfileRelativeLink() throws {
+        let base = try localBaseURL()
+        let app = configuredApplication()
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~test")))
+        let picker = app.segmentedControls["user-activity-picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 30))
+        reveal(picker, in: app)
+        picker.buttons["Comments"].tap()
+        let card = app.buttons["link-card-../lnktgt"]
+        XCTAssertTrue(card.waitForExistence(timeout: 25))
+        reveal(card, in: app)
+        card.tap()
+        XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
+    }
+
     func testStoryAndUserLinksOpenNatively() throws {
         let app = configuredApplication()
         try openLocalStory("lnksrc", in: app)

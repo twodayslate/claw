@@ -60,3 +60,10 @@ selection.assign_attributes(story: story, user: user, comment: <<~'MD')
 MD
 selection.save!
 selection.update_columns(short_id: "selblk")
+
+# Resolve this from /s/lnksrc/<slug>, even when viewed on the author's profile.
+relative = Comment.find_or_initialize_by(short_id: "lnkrel")
+relative.assign_attributes(story: Story.find_by!(short_id: "lnksrc"), user: user,
+  comment: "[Relative story link](../lnktgt)")
+relative.save!
+relative.update_columns(short_id: "lnkrel")
