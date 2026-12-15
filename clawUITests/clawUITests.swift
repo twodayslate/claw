@@ -843,13 +843,14 @@ class clawUITests: XCTestCase {
     }
 
     func testIncomingLinkReplacesExpandedPreview() throws {
+        let baseURL = try localBaseURL()
         let app = configuredApplication()
         app.launchArguments += ["-linkPeekEnabled", "YES"]
         app.launch()
         selectTab("Newest", in: app)
         // Push from a tab so no root sheet is already tracking the presentation.
         let source = app.staticTexts["Claw native link source"].firstMatch
-        XCTAssertTrue(source.waitForExistence(timeout: 30))
+        revealInStoryFeed(source, in: app)
         source.tap()
         let card = app.buttons["link-card-/s/lnktgt"]
         XCTAssertTrue(card.waitForExistence(timeout: 30))
@@ -860,7 +861,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
 
         // Exercise the running scene, without relaunching the app.
-        let url = try XCTUnwrap(URL(string: "claw://open?url=" + localBaseURL().absoluteString + "/s/lnkctx"))
+        let url = try XCTUnwrap(URL(string: "claw://open?url=" + baseURL.absoluteString + "/s/lnkctx"))
         XCUIDevice.shared.system.open(url)
         let destination = app.staticTexts["story-title-lnkctx"]
         XCTAssertTrue(destination.waitForExistence(timeout: 30))
@@ -876,14 +877,24 @@ class clawUITests: XCTestCase {
         try openLocalStory("lnkctx", in: app)
         let link = app.buttons["link-card-/~test"]
         XCTAssertTrue(link.waitForExistence(timeout: 30))
-        link.press(forDuration: 1)
+        // The comment can still be moving as the story sheet lays out.
+        // Press the card once its center has settled inside the visible area.
+        var lastFrame = CGRect.zero
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard link.exists, link.isHittable else { return false }
+            let frame = link.frame
+            defer { lastFrame = frame }
+            return frame == lastFrame && app.frame.contains(frame)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2)
         let share = app.buttons["Share Link"]
         XCTAssertTrue(share.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Open in Browser"].exists)
         // The menu should lift just the card, without loading a destination.
         let preview = app.otherElements["Preview"]
-        XCTAssertTrue(preview.exists)
-        XCTAssertEqual(preview.frame.height, link.frame.height, accuracy: 10)
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(preview.frame.height, lastFrame.height, accuracy: 10)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
         XCTAssertTrue(share.waitForNonExistence(timeout: 5))
         link.tap()
