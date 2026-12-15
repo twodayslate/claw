@@ -198,7 +198,8 @@ struct StoryView: View {
                     }
                 }
             }
-            .task {
+            .task(id: isLinkPreview) {
+                story.setPreviewing(isLinkPreview)
                 self.story.short_id = self.short_id
                 self.story.pageURL = self.commentsURL
                 await loadStory(onlyIfEmpty: true)
@@ -334,7 +335,7 @@ struct StoryView: View {
     }
 
     private var canVote: Bool {
-        storeModel.owned && lobstersSession.isAuthenticated
+        !isLinkPreview && !story.showingPreviewContent && storeModel.owned && lobstersSession.isAuthenticated
     }
 
     private func makeCommentComposer(_ mode: CommentComposerMode) -> CommentComposerView {
@@ -493,11 +494,11 @@ struct StoryView: View {
             return
         } catch {
             guard !Task.isCancelled else { return }
-            presentedError = story.loadFailure ?? error
+            if !isLinkPreview { presentedError = story.loadFailure ?? error }
             return
         }
         // Parsing can retain a readable story while marking its comments unavailable.
-        if !Task.isCancelled, let failure = story.loadFailure {
+        if !isLinkPreview, !Task.isCancelled, let failure = story.loadFailure {
             presentedError = failure
         }
     }

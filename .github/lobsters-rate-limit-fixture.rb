@@ -8,6 +8,14 @@ class ClawRateLimitFixture
   def call(env)
     # Local-only story routes exercise the actual app's error, report, and refresh UI.
     case env["PATH_INFO"]
+    when "/_claw_test/link_read_timestamp"
+      # Observe the real signed-in read marker without requesting the story again.
+      timestamp = Rails.application.executor.wrap do
+        story = Story.find_by!(short_id: "lnktgt")
+        user = User.find_by!(username: "test")
+        ReadRibbon.find_by(story: story, user: user)&.updated_at
+      end
+      return [200, {"cache-control" => "no-store", "content-type" => "text/plain"}, [timestamp.to_f.to_s]]
     when "/_claw_test/story_refresh"
       return [405, {}, []] unless env["REQUEST_METHOD"] == "POST"
       updated = Rack::Request.new(env).params["updated"] == "true"

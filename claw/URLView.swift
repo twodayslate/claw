@@ -161,6 +161,7 @@ private struct LinkMenu: UIViewControllerRepresentable {
     let openURL: OpenURLAction
     let openInBrowser: () -> Void
     @Environment(\.modelContext) private var modelContext
+    @EnvironmentObject private var sceneDelegate: ClawSceneDelegate
     @EnvironmentObject private var store: StoreKitModel
     @EnvironmentObject private var session: LobstersSession
 
@@ -176,6 +177,7 @@ private struct LinkMenu: UIViewControllerRepresentable {
         if let link = LobstersLink(url: url) {
             return UIHostingController(rootView: NativeLinkPreview(link: link, state: state)
                 .environment(settings)
+                .environmentObject(sceneDelegate)
                 .environmentObject(store)
                 .environmentObject(session)
                 .modelContainer(modelContext.container))
@@ -237,8 +239,8 @@ private struct LinkMenu: UIViewControllerRepresentable {
             animator.preferredCommitStyle = .pop
             animator.addCompletion { [weak self, previewState] in
                 previewState.isPreview = false
-                preview.modalPresentationStyle = .fullScreen
-                self?.present(preview, animated: false)
+                guard let self else { return }
+                menu.sceneDelegate.presentLinkPreview(preview, from: self)
             }
         }
     }

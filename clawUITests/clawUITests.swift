@@ -690,21 +690,97 @@ class clawUITests: XCTestCase {
 
     func testLinkPeekAdvancedSetting() throws {
         let app = configuredApplication()
-        app.launch()
-        selectTab("Settings", in: app)
-        let advanced = app.buttons["Advanced"]
-        if !advanced.exists || !advanced.isHittable { app.swipeUp() }
-        advanced.tap()
-        let toggle = app.switches["Link Peek"].firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        func openSetting() -> XCUIElement {
+            app.launch()
+            selectTab("Settings", in: app)
+            let advanced = app.buttons["Advanced"]
+            if !advanced.exists || !advanced.isHittable { app.swipeUp() }
+            advanced.tap()
+            let toggle = app.switches["Link Peek"].firstMatch
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            return toggle
+        }
+        let toggle = openSetting()
         let initial = try XCTUnwrap(toggle.value as? String)
+        let changed = initial == "1" ? "0" : "1"
         // SwiftUI exposes the whole row as a switch. Tap the control at its trailing edge.
-        for expected in [initial == "1" ? "0" : "1", initial] {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        func flip(_ control: XCUIElement, expecting value: String) {
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
             let updated = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "value == %@", expected), object: toggle)
+                predicate: NSPredicate(format: "value == %@", value), object: control)
             XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
         }
+        flip(toggle, expecting: changed)
+        app.terminate()
+        let restored = openSetting()
+        XCTAssertEqual(restored.value as? String, changed)
+        flip(restored, expecting: initial)
+    }
+
+    @MainActor
+    func testSignedInStoryPreviewOnlyMarksReadOnCommit() async throws {
+        let marker = try localBaseURL().appendingPathComponent("_claw_test/link_read_timestamp")
+        func readTimestamp() async throws -> Double {
+            let (data, response) = try await URLSession.shared.data(from: marker)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try XCTUnwrap(Double(String(decoding: data, as: UTF8.self)))
+        }
+
+        let app = configuredApplication()
+        app.launchArguments += ["-linkPeekEnabled", "YES"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        try openLocalStory("lnksrc", in: app)
+        let card = app.buttons["link-card-/s/lnktgt"]
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
+        let before = try await readTimestamp()
+        card.press(forDuration: 1)
+        let preview = app.otherElements["Preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        // Allow the preview request to complete before dismissing it.
+        try await Task.sleep(for: .seconds(3))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5)).tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+        let dismissed = try await readTimestamp()
+        XCTAssertEqual(dismissed, before)
+
+        card.press(forDuration: 1)
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        preview.tap()
+        XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
+        for _ in 0..<30 {
+            if try await readTimestamp() > before { return }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTFail("Opening the preview did not advance the signed-in read marker")
+    }
+
+    func testIncomingLinkReplacesExpandedPreview() throws {
+        let app = configuredApplication()
+        app.launchArguments += ["-linkPeekEnabled", "YES"]
+        app.launch()
+        selectTab("Newest", in: app)
+        // Push from a tab so no root sheet is already tracking the presentation.
+        let source = app.staticTexts["Claw native link source"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 30))
+        source.tap()
+        let card = app.buttons["link-card-/s/lnktgt"]
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
+        card.press(forDuration: 1)
+        let preview = app.otherElements["Preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        preview.tap()
+        XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
+
+        // Exercise the running scene, without relaunching the app.
+        let url = try XCTUnwrap(URL(string: "claw://open?url=" + localBaseURL().absoluteString + "/s/lnkctx"))
+        XCUIDevice.shared.system.open(url)
+        let destination = app.staticTexts["story-title-lnkctx"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 30))
+        XCTAssertTrue(destination.isHittable)
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.isHittable)
     }
 
     func testLinkPeekDisabledKeepsMenuAndTap() throws {
