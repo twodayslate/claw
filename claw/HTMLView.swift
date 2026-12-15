@@ -1,234 +1,249 @@
-//
-//  HTMLView.swift
-//  claw
-//
-//  Created by Zachary Gorak on 9/12/20.
-//
-
 import SwiftUI
-import SwiftSoup
-
-// inspired by
-// * https://github.com/lukasmoellerch/SwiftUIFormattedText
-// * https://github.com/Lambdo-Labs/MDText
-
-struct NodesView: View {
-    @Environment(Settings.self) var settings
-    
-    var nodes: [Node]
-    var bullet = "•"
-    
-    func combineNodes(_ nodes: [Node]) -> [AnyView] {
-        var ans = [AnyView]()
-        var combined = Text("")
-        var hasAddedText = false
-        
-        func clearText() {
-            if hasAddedText {
-                ans.append(AnyView(combined.fixedSize(horizontal: false, vertical: true)))
-            }
-            combined = Text("")
-            hasAddedText = false
-        }
-        
-        func getText(from element: Element) -> Text {
-            var text = Text("")
-            for child in element.getChildNodes() {
-                if let textNode = child as? TextNode {
-                    if !textNode.text().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        text = text + Text(textNode.text())
-                    }
-                } else if let childElement = child as? Element {
-                    if childElement.tagName() == "strong" {
-                        text = text + getText(from:childElement).bold()
-                    } else if childElement.tagName() == "em" {
-                        text = text + getText(from:childElement).italic()
-                    } else if childElement.tagName() == "del" {
-                        text = text + getText(from:childElement).strikethrough()
-                    } else if ["del", "strike"].contains(childElement.tagName()) {
-                        text = text + getText(from:childElement).strikethrough()
-                    } else if childElement.tagName() == "a" {
-                        text = text + getText(from:childElement).foregroundColor(.accentColor).underline()
-                    } else if childElement.tagName() == "code" {
-                        text = text + getText(from:childElement).font(Font(.body, sizeModifier: CGFloat(settings.textSizeModifier)-1, design: .monospaced))
-                    }
-                }
-            }
-            return text
-        }
-        
-        for n in nodes {
-            if let textNode = n as? TextNode {
-                if !textNode.text().isEmpty {
-                    combined = combined + Text(textNode.text())
-                    hasAddedText = true
-                }
-            } else if let element = n as? Element {
-                if element.tagName() == "a" {
-                    // Support simple URLs via Apple's markdown parser
-                    if element.hasAttr("href"),
-                       let attr = try? element.attr("href"),
-                       let url = URL(string: attr),
-                       let html = try? element.html(),
-                       let text = try? element.text(),
-                       html == text {
-                        let link: Text =  Text(.init("[\(text)](\(url.absoluteString))"))
-                            .foregroundColor(.accentColor)
-                            .underline()
-                        combined = combined + link
-                    } else {
-                        let link: Text = getText(from:element).foregroundColor(.accentColor).underline()
-                        combined = combined + link
-                    }
-                    hasAddedText = true
-                } else if element.tagName() == "strong" {
-                    combined = combined + getText(from:element).bold()
-                    hasAddedText = true
-                } else if element.tagName() == "em" {
-                    combined = combined + getText(from:element).italic()
-                    hasAddedText = true
-                } else if ["del", "strike"].contains(element.tagName()) {
-                    combined = combined + getText(from:element).strikethrough()
-                    hasAddedText = true
-                } else if element.tagName() == "code" {
-                    combined = combined + getText(from:element)
-                        .font(Font(.body, sizeModifier: CGFloat(settings.textSizeModifier)-1, design: .monospaced))
-                    hasAddedText = true
-                } else if element.tagName() == "pre" {
-                    clearText()
-                    let bq = HTMLView(html: try! element.html()).padding().frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading).background(Color.secondary.opacity(0.8)).font(Font(.body, sizeModifier: CGFloat(settings.textSizeModifier)-1, design: .monospaced))
-                    ans.append(AnyView(bq))
-                }
-                else if element.tagName() == "blockquote" {
-                    clearText()
-                    let bq = HTMLView(html: try! element.html()).padding(EdgeInsets(top: 4.0, leading: 16.0, bottom: 4.0, trailing: 0)).overlay(Rectangle().frame(width: 5.0, height: nil, alignment: .leading).foregroundColor(Color.gray), alignment: .leading)
-                    ans.append(AnyView(bq))
-                } else if element.tagName() == "ul" {
-                    clearText()
-                    let stack = VStack(alignment: .leading, spacing: 4.0) {
-                        AnyView(NodesView(nodes: element.getChildNodes()))
-                    }
-                    ans.append(AnyView(stack))
-                } else if element.tagName() == "ol" {
-                    clearText()
-                    var nv = NodesView(nodes: element.getChildNodes())
-                    nv.bullet = "#"
-                    let stack = VStack(alignment: .leading, spacing: 4.0) {
-                        AnyView(nv)
-                    }
-                    ans.append(AnyView(stack))
-                } else if element.tagName() == "li" {
-                    let stack = HStack(alignment: .firstTextBaseline) {
-                        if bullet == "#" {
-                            let index = ((element.parents().first()?.children().firstIndex(of: element)) ?? 0) + 1
-                            Text("\(index).")
-                        } else {
-                            Text(self.bullet)
-                        }
-                        
-                        
-                        AnyView(NodesView(nodes: element.getChildNodes()))
-                    }.padding(EdgeInsets(top: 0, leading: 8.0, bottom: 0, trailing: 0))
-                    ans.append(AnyView(stack))
-                }
-                else {
-                    clearText()
-                    ans.append(AnyView(NodesView(nodes: element.getChildNodes())))
-                }
-            }
-        }
-        clearText()
-        return ans
-    }
-    
-    var combinedNodes: [AnyView] {
-        return combineNodes(nodes)
-    }
-    
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(combinedNodes.enumerated()), id: \.offset) { (ind, view) in
-                view
-            }
-        }
-        
-    }
-}
-
-struct HTMLLink: Codable, Hashable {
-    var text: String
-    var url: String
-}
+import UIKit
 
 struct HTMLView: View {
-    var html: String
-    
-    func getLinks(_ from_nodes: [Node]) -> [HTMLLink] {
-        var ans = [HTMLLink]()
-        for node in from_nodes {
-            if let element = node as? Element {
-                if element.tagName() == "a" && element.hasAttr("href") {
-                    let link = HTMLLink(text: (try? element.text()) ?? "", url: try! element.attr("href"))
-                    ans.append(link)
-                }
-            }
-            ans = ans + getLinks(node.getChildNodes())
-        }
-        return ans
-    }
-    
-    var links: [HTMLLink] {
-        return getLinks(nodes)
-    }
-    
-    var views: Elements {
-        do {
-            let doc = try SwiftSoup.parseBodyFragment(html)
-            if let _elements = doc.body()?.children() {
-                return _elements
-            }
-        } catch {
-            //
-        }
-        return Elements()
+    @Environment(Settings.self) private var settings
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private let document: HTMLDocument
+    private let pageURL: URL
+    private let allowsTextSelection: Bool
+
+    init(html: String, pageURL: URL? = nil, allowsTextSelection: Bool = true) {
+        self.allowsTextSelection = allowsTextSelection
+        document = HTMLDocument.parse(html)
+        self.pageURL = pageURL ?? APIConfiguration.shared.baseURL
     }
 
-    var nodes: [Node] {
-        do {
-            let doc = try SwiftSoup.parseBodyFragment(html)
-            if let _nodes = doc.body()?.getChildNodes() {
-                return _nodes
-            }
-        } catch {
-            //
-        }
-        return [Node]()
+    var links: [HTMLLink] {
+        document.links.filter { HTMLLink.destination($0.url, relativeTo: pageURL) != nil }
     }
-    
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6.0) {
-            NodesView(nodes: nodes)
-        }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        let size = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
+        HTMLText(document: document, pageURL: pageURL,
+                 fontSize: size + CGFloat(settings.textSizeModifier),
+                 allowsTextSelection: allowsTextSelection)
     }
 }
 
-extension StringProtocol {
-    func join(_ texts: [Text]) -> Text {
-        var ans = Text("")
-        for (i, text) in texts.enumerated() {
-            if i > 0 {
-                ans = ans + Text(self)
-            }
-            ans = ans + text
+extension HTMLDocument {
+    func attributedText(pageURL: URL, fontSize: CGFloat) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        let body = UIFont.systemFont(ofSize: fontSize)
+        let code = UIFont.monospacedSystemFont(ofSize: fontSize - 1, weight: .regular)
+        var markerWidths: [String: CGFloat] = [:]
+        func markerWidth(_ marker: String) -> CGFloat {
+            if let width = markerWidths[marker] { return width }
+            let width = (marker as NSString).size(withAttributes: [.font: body]).width
+            let advance = max(fontSize * 1.3, ceil(width) + 5)
+            markerWidths[marker] = advance
+            return advance
         }
-        return ans
+        for (index, block) in blocks.enumerated() where !block.runs.isEmpty || block.marker != nil {
+            if result.length > 0 {
+                result.append(NSAttributedString(string: "\n", attributes: [.font: body]))
+            }
+            let start = result.length
+            let paragraph = NSMutableParagraphStyle()
+            let inset = CGFloat(min(block.quotes, 5)) * 12 + (block.preformatted ? 8 : 0)
+            // Continuation paragraphs and nested items share their ancestors' text columns.
+            paragraph.headIndent = block.listMarkers.suffix(5).reduce(inset) { $0 + markerWidth($1) }
+            paragraph.firstLineHeadIndent = paragraph.headIndent
+            if let marker = block.marker {
+                paragraph.firstLineHeadIndent -= markerWidth(marker)
+                paragraph.tabStops = [NSTextTab(textAlignment: .left, location: paragraph.headIndent)]
+                let prefix = block.runs.isEmpty ? marker : marker + "\t"
+                result.append(NSAttributedString(string: prefix, attributes: [.font: body]))
+            }
+            for run in block.runs {
+                let style = run.style
+                var font = style.code ? code : body
+                var traits = font.fontDescriptor.symbolicTraits
+                if style.bold { traits.insert(.traitBold) }
+                if style.italic { traits.insert(.traitItalic) }
+                if style.bold || style.italic, let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
+                    font = UIFont(descriptor: descriptor, size: font.pointSize)
+                }
+                var attributes: [NSAttributedString.Key: Any] = [.font: font]
+                if style.strike { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                if let href = style.href, let url = HTMLLink.destination(href, relativeTo: pageURL) {
+                    attributes[.link] = url
+                }
+                result.append(NSAttributedString(string: run.text, attributes: attributes))
+            }
+            let range = NSRange(location: start, length: result.length - start)
+            // Only space the last line of the block. Internal newlines in code
+            // and explicit <br> breaks retain the normal line height.
+            let lastLine = (result.string as NSString).paragraphRange(for: NSRange(location: result.length - 1, length: 1))
+            if lastLine.location > start {
+                var continuation = start
+                if block.marker != nil {
+                    // Only the first paragraph contains the marker. Hard breaks
+                    // and code lines should resume at the text column.
+                    let first = (result.string as NSString).paragraphRange(for: NSRange(location: start, length: 1))
+                    result.addAttribute(.paragraphStyle, value: paragraph.copy(), range: first)
+                    continuation = NSMaxRange(first)
+                    paragraph.firstLineHeadIndent = paragraph.headIndent
+                }
+                if continuation < lastLine.location {
+                    let middle = NSRange(location: continuation, length: lastLine.location - continuation)
+                    result.addAttribute(.paragraphStyle, value: paragraph.copy(), range: middle)
+                }
+            }
+            if index < blocks.count - 1 {
+                paragraph.paragraphSpacing = block.listMarkers.isEmpty ? 10 : 4
+            }
+            result.addAttribute(.paragraphStyle, value: paragraph, range: lastLine)
+            if block.quotes > 0 {
+                result.addAttribute(.quoteDepth, value: min(block.quotes, 5), range: range)
+            }
+            if block.preformatted {
+                result.addAttribute(.codeBlock, value: true, range: range)
+            }
+        }
+        result.addAttribute(.foregroundColor, value: UIColor.label, range: NSRange(location: 0, length: result.length))
+        return result
+    }
+}
+
+private extension NSAttributedString.Key {
+    static let quoteDepth = Self("claw.quoteDepth")
+    static let codeBlock = Self("claw.codeBlock")
+}
+
+/// Draw decorations behind the glyphs without inserting characters into copied code.
+private final class HTMLLayoutManager: NSLayoutManager {
+    override func drawBackground(forGlyphRange range: NSRange, at origin: CGPoint) {
+        enumerateLineFragments(forGlyphRange: range) { rect, _, container, glyphs, _ in
+            guard let storage = self.textStorage, glyphs.length > 0 else { return }
+            let index = self.characterIndexForGlyph(at: glyphs.location)
+            let attributes = storage.attributes(at: index, effectiveRange: nil)
+            let depth = attributes[.quoteDepth] as? Int ?? 0
+            var line = rect.offsetBy(dx: origin.x, dy: origin.y)
+            // TextKit includes trailing paragraph spacing in the final line fragment.
+            let end = NSMaxRange(self.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
+            if end > 0, end <= storage.length, (storage.string as NSString).character(at: end - 1) == 10,
+               let paragraph = attributes[.paragraphStyle] as? NSParagraphStyle {
+                line.size.height -= paragraph.paragraphSpacing
+            }
+            UIColor.separator.setFill()
+            for level in 0..<depth {
+                let bar = CGRect(x: origin.x + CGFloat(level) * 12, y: line.minY, width: 3, height: line.height)
+                UIRectFillUsingBlendMode(bar, .normal)
+            }
+            if attributes[.codeBlock] != nil {
+                UIColor.secondarySystemFill.setFill()
+                let x = max(origin.x, line.minX - 8)
+                let background = CGRect(x: x, y: line.minY, width: container.size.width - x + origin.x, height: line.height)
+                UIRectFillUsingBlendMode(background, .normal)
+            }
+        }
+        super.drawBackground(forGlyphRange: range, at: origin)
+    }
+}
+
+/// UIKit requires isSelectable for link interaction. In a discussion, leave
+/// touches on everything except actual link glyphs to the enclosing comment.
+final class HTMLTextView: UITextView {
+    var allowsTextSelection = true
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard super.point(inside: point, with: event) else { return false }
+        guard !allowsTextSelection else { return true }
+        let location = CGPoint(x: point.x - textContainerInset.left, y: point.y - textContainerInset.top)
+        let glyph = layoutManager.glyphIndex(for: location, in: textContainer)
+        guard glyph < layoutManager.numberOfGlyphs,
+              layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1),
+                                         in: textContainer).contains(location) else { return false }
+        let index = layoutManager.characterIndexForGlyph(at: glyph)
+        return textStorage.attribute(.link, at: index, effectiveRange: nil) != nil
+    }
+}
+
+struct HTMLText: UIViewRepresentable {
+    let document: HTMLDocument
+    let pageURL: URL
+    let fontSize: CGFloat
+    let allowsTextSelection: Bool
+    @Environment(\.openURL) private var openURL
+    @Environment(Settings.self) private var settings
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var open: ((URL) -> Void)?
+        var document: HTMLDocument?
+        var pageURL: URL?
+        var fontSize: CGFloat?
+
+        func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
+                      defaultAction: UIAction) -> UIAction? {
+            guard case let .link(url) = textItem.content else { return defaultAction }
+            return UIAction { [weak self] _ in self?.open?(url) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> HTMLTextView {
+        let view = Self.makeTextView()
+        view.delegate = context.coordinator
+        return view
+    }
+
+    static func makeTextView() -> HTMLTextView {
+        let storage = NSTextStorage()
+        let layout = HTMLLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: .zero)
+        container.widthTracksTextView = true
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        let view = HTMLTextView(frame: .zero, textContainer: container)
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return view
+    }
+
+    func updateUIView(_ view: HTMLTextView, context: Context) {
+        view.allowsTextSelection = allowsTextSelection
+        let coordinator = context.coordinator
+        coordinator.open = { [openURL] url in openURL(url) }
+        let color = UIColor(settings.accentColor)
+        view.tintColor = color
+        view.linkTextAttributes = [.foregroundColor: color, .underlineStyle: NSUnderlineStyle.single.rawValue]
+        // Replacing attributedText during unrelated SwiftUI updates loses the selection.
+        guard coordinator.document !== document || coordinator.pageURL != pageURL ||
+                coordinator.fontSize != fontSize else { return }
+        coordinator.document = document
+        coordinator.pageURL = pageURL
+        coordinator.fontSize = fontSize
+        view.attributedText = document.attributedText(pageURL: pageURL, fontSize: fontSize)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: HTMLTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(size.height))
     }
 }
 
 struct HTMLView_Previews: PreviewProvider {
     static var previews: some View {
         Group {
-            HTMLView(html: "<p>Hello World!</p>")
+            HTMLView(html: """
+            <pre><code>if ready {
+                start()
+            }
+            </code></pre>
+            <p>Select this <strong>middle</strong> paragraph too.</p>
+            <pre><code>print("second  block")</code></pre>
+            <blockquote><ol start="3"><li>Third</li><li>Fourth</li></ol></blockquote>
+            <p><a href="/~test"><strong>A &amp; B</strong></a><br>Another line</p>
+            """)
             ScrollView {
                 HTMLView(html: """
 <blockquote>\n<p>In general, I’m skeptical of arguments saying that “such and such language community is arrogant, therefore Y”. It’s easy for an essay-writer or internet commenter to remember a small number of particular interactions with a particular group of people who happened to be advocating for the merits of some programming language over another, and incorrectly attribute this to a property of that programming language.</p>\n</blockquote>\n<p>Plus, of course, the trolls: There’s plenty of people on Reddit, for example, who are “advocating for Rust” in a way that makes Rust advocates seem unhinged, which is the point. Maybe some of them hate the language, but most of them are downvote trolls (“Look at me! Downvote me! <a href="#">LOOK!</a> AT! ME!”) riding a fad.</p>\n
@@ -294,12 +309,5 @@ struct HTMLView_Previews: PreviewProvider {
         .previewLayout(.sizeThatFits)
         .modelContainer(PersistenceControllerV2.preview.container)
         .environment(SettingsV2())
-        
-        " ".join([
-            Text("Hello"), Text("link").foregroundColor(.blue), Text("world!"), Text("**[bold](https://site.com)**"),
-                Text("_[italic](https://site.com)_"),
-                Text("*[italic2](https://site.com)*"),
-                Text("~[stikethrough](https://site.com)~")
-        ]).previewLayout(.sizeThatFits)
     }
 }

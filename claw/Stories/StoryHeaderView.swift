@@ -128,7 +128,7 @@ struct StoryHeaderView<T: GenericStory>: View {
             if story.description.count > 0 {
                 Divider().padding([.leading, .trailing])
                 VStack(alignment: .leading) {
-                    let html = HTMLView(html: story.description.trimmingCharacters(in: .whitespacesAndNewlines))
+                    let html = HTMLView(html: story.description, pageURL: URL(string: story.comments_url))
                     html.fixedSize(horizontal: false, vertical: true)
                     ForEach(html.links, id: \.self) { link in
                         URLView(link: link, pageURL: URL(string: story.comments_url))

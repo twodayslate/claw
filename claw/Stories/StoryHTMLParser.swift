@@ -57,7 +57,14 @@ struct StoryHTMLParser {
             commentsUnavailable = true
         }
         let canonicalURL = cleanURL(pageURL)
-        let description = try document.select(".story_content .story_text").first()?.html() ?? ""
+        // Cached articles also use .story_text, nested inside a details element.
+        let descriptions = try document.select(".story_content > .story_text").array()
+        let description = try descriptions.map {
+            try $0.html().trimmingCharacters(in: .whitespacesAndNewlines)
+        }.joined(separator: "<hr>")
+        if !description.isEmpty {
+            _ = HTMLDocument.parse(description, source: descriptions.count == 1 ? descriptions.first : nil)
+        }
         let isSelfPost = fields.destinationURL.host == pageURL.host
             && fields.destinationURL.path.hasPrefix("/s/\(fields.shortID)")
         let canComment = try document.select(".comment_form_container form").array().contains { form in
@@ -97,6 +104,7 @@ struct StoryHTMLParser {
     }
 
     static func parseComments(document: Document, pageURL: URL) throws -> [Comment] {
+        document.outputSettings().prettyPrint(pretty: false)
         try validateCommentMarkup(in: document)
         var ids = Set<String>()
         let elements = try document.select(".comments .comment").array().filter { element in
@@ -138,6 +146,8 @@ struct StoryHTMLParser {
             let scoreElement = try element.select(".voters .upvoter").first()
             let score = try LobstersHTMLParser.score(from: scoreElement)
 
+            let html = try commentText.html().trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = HTMLDocument.parse(html, source: commentText)
             return Comment(
                 short_id: shortID,
                 short_id_url: permalink.absoluteString,
@@ -150,7 +160,7 @@ struct StoryHTMLParser {
                 score_is_unavailable: score.isUnavailable,
                 flags: element.hasClass("flagged") ? 1 : 0,
                 url: permalink.absoluteString,
-                comment: try commentText.html(),
+                comment: html,
                 parent_comment: try parentCommentID(for: element, ownerIDs: ownerIDs),
                 commenting_user: try usernameLink?.text() ?? "",
                 user_is_new: usernameLink?.hasClass("new_user") == true,

@@ -47,7 +47,7 @@ struct URLView: View {
 
     private var card: some View {
         Button {
-            guard let url = fixedUpUrl else {
+            guard let url = resolvedURL else {
                 observableSheet.sheet = .error(URLError(.badURL))
                 return
             }
@@ -60,7 +60,7 @@ struct URLView: View {
                         .bold()
                         .foregroundColor(Color.primary)
                 }
-                Text("\(fixedUpUrl?.absoluteString ?? link.url)")
+                Text("\(link.url)")
                     .font(style: .caption)
                     .foregroundColor(Color.primary)
             }
@@ -84,22 +84,7 @@ struct URLView: View {
     }
 
     private var resolvedURL: URL? {
-        guard let url = fixedUpUrl else { return nil }
-        return URL(string: url.relativeString,
-                   relativeTo: pageURL ?? APIConfiguration.shared.baseURL)?.absoluteURL
-    }
-
-    var fixedUpUrl: URL? {
-        guard let url = URL(string: link.url) else {
-            return nil
-        }
-        if url.scheme != nil || link.url.hasPrefix("/") || link.url.hasPrefix("#") {
-            return url
-        }
-
-        var comps = URLComponents(url: url, resolvingAgainstBaseURL: true)
-        comps?.scheme = "https"
-        return comps?.url
+        HTMLLink.destination(link.url, relativeTo: pageURL ?? APIConfiguration.shared.baseURL)
     }
 }
 
