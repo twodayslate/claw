@@ -355,6 +355,34 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["test"].waitForExistence(timeout: 5))
     }
 
+    func testFeedTagKeepsStoryShareMenu() throws {
+        _ = try localBaseURL()
+        let app = configuredApplication()
+        app.launch()
+        selectTab("Newest", in: app)
+        assertStoryShareMenuOnTag(in: app)
+    }
+
+    func testHeaderTagKeepsStoryShareMenu() throws {
+        let app = configuredApplication()
+        try openLocalStory("lnkusr", in: app)
+        XCTAssertTrue(app.buttons["Open story"].waitForExistence(timeout: 30))
+        assertStoryShareMenuOnTag(in: app)
+    }
+
+    private func assertStoryShareMenuOnTag(in app: XCUIApplication) {
+        // A long press on the bordered button should reach the parent story.
+        let tag = app.buttons["story-tag-lnkusr-test"]
+        XCTAssertTrue(tag.waitForExistence(timeout: 30))
+        tag.press(forDuration: 1.2)
+        let share = app.buttons["Share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        share.tap()
+        for action in ["Lobsters URL", "Story URL", "Story Cache URL"] {
+            XCTAssertTrue(app.buttons[action].waitForExistence(timeout: 5))
+        }
+    }
+
     func testTagNavigationFromFeedAndStory() throws {
         _ = try localBaseURL()
         let app = configuredApplication()
@@ -739,6 +767,7 @@ class clawUITests: XCTestCase {
         let toggle = app.buttons["toggle-comment-lnkcom"]
         XCTAssertTrue(body.waitForExistence(timeout: 30))
         XCTAssertTrue(reply.exists)
+        XCTAssertFalse(app.buttons["Open story"].exists, "Text stories have no outbound chevron.")
 
         // The comment body's existing menu still shares and collapses the comment.
         body.press(forDuration: 1)
