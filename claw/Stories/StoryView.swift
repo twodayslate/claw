@@ -152,7 +152,7 @@ struct StoryView: View {
                                 ForEach(1..<(story.comment_count+1)) { count in
                                     VStack(alignment: .leading) {
                                         HStack(alignment: .center) {
-                                            SGNavigationLink(destination: UserView(story.submitter_user), withChevron: false) {
+                                            SGNavigationLink(destination: UserView(story.submitter_user), presentation: .inline) {
                                                 Text(String(repeating: " ", count: 8)).foregroundColor(.gray)
                                             }
                                             Spacer()
@@ -281,7 +281,7 @@ struct StoryView: View {
             HierarchyList(data: focused.map { [$0.thread] } ?? roots, header: { comment in
                 HStack(alignment: .center, spacing: 8) {
                     if !comment.commenting_user.isEmpty {
-                        SGNavigationLink(destination: UserView(comment.commenting_user), withChevron: false) {
+                        SGNavigationLink(destination: UserView(comment.commenting_user), presentation: .inline) {
                             Text(comment.commenting_user)
                                 .foregroundColor(comment.usernameColor(isAuthor:
                                     my_story.submitter_user == comment.commenting_user && my_story.user_is_author))

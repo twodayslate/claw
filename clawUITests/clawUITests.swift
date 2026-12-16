@@ -355,6 +355,74 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["test"].waitForExistence(timeout: 5))
     }
 
+    private func revealInStoryFeed(_ element: XCUIElement, in app: XCUIApplication) {
+        // Placeholder rows are disabled. Wait for real content before scrolling
+        // since the lazy stack may not have created the target row yet.
+        let loadedTag = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'story-tag-' AND enabled == true"
+        )).firstMatch
+        XCTAssertTrue(loadedTag.waitForExistence(timeout: 30))
+        reveal(element, in: app)
+    }
+
+    func testFeedTagKeepsStoryShareMenu() throws {
+        _ = try localBaseURL()
+        let app = configuredApplication()
+        app.launch()
+        selectTab("Newest", in: app)
+        revealInStoryFeed(app.buttons["story-tag-lnkusr-test"], in: app)
+        assertStoryShareMenuOnTag(in: app)
+    }
+
+    func testHeaderTagKeepsStoryShareMenu() throws {
+        let app = configuredApplication()
+        try openLocalStory("lnkusr", in: app)
+        XCTAssertTrue(app.buttons["Open story"].waitForExistence(timeout: 30))
+        assertStoryShareMenuOnTag(in: app)
+    }
+
+    private func assertStoryShareMenuOnTag(in app: XCUIApplication) {
+        // A long press on the bordered button should reach the parent story.
+        let tag = app.buttons["story-tag-lnkusr-test"]
+        XCTAssertTrue(tag.waitForExistence(timeout: 30))
+        tag.press(forDuration: 1.2)
+        let share = app.buttons["Share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        share.tap()
+        for action in ["Lobsters URL", "Story URL", "Story Cache URL"] {
+            XCTAssertTrue(app.buttons[action].waitForExistence(timeout: 5))
+        }
+    }
+
+    func testTagNavigationFromFeedAndStory() throws {
+        _ = try localBaseURL()
+        let app = configuredApplication()
+        app.launch()
+        selectTab("Newest", in: app)
+
+        let title = app.staticTexts["Claw Parser Compatibility Fixture"].firstMatch
+        revealInStoryFeed(title, in: app)
+        let rowPrefix = "story-row-"
+        XCTAssertTrue(title.identifier.hasPrefix(rowPrefix))
+        let storyID = title.identifier.dropFirst(rowPrefix.count)
+        let tag = app.buttons["story-tag-\(storyID)-test"]
+        let filtered = app.navigationBars["test"]
+        reveal(tag, in: app)
+        tag.tap()
+        XCTAssertTrue(filtered.waitForExistence(timeout: 5))
+        revealInStoryFeed(title, in: app)
+        filtered.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Newest"].waitForExistence(timeout: 5))
+
+        title.tap()
+        let comment = renderedText("Parser parent body.", in: app)
+        XCTAssertTrue(comment.waitForExistence(timeout: 15))
+        tag.tap()
+        XCTAssertTrue(filtered.waitForExistence(timeout: 5))
+        filtered.buttons.firstMatch.tap()
+        XCTAssertTrue(comment.waitForExistence(timeout: 5))
+    }
+
     func testLatestLobstersStoryDisplaysCommentsAndReplies() throws {
         _ = try localBaseURL()
         let app = configuredApplication()
@@ -659,8 +727,12 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(picker.waitForExistence(timeout: 30))
         reveal(picker, in: app)
         picker.buttons["Comments"].tap()
+        // Newer comments can push the relative link outside the lazy stack.
+        let firstComment = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'profile-comment-'"
+        )).firstMatch
+        XCTAssertTrue(firstComment.waitForExistence(timeout: 25))
         let card = app.buttons["link-card-../lnktgt"]
-        XCTAssertTrue(card.waitForExistence(timeout: 25))
         reveal(card, in: app)
         card.tap()
         XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
@@ -775,13 +847,14 @@ class clawUITests: XCTestCase {
     }
 
     func testIncomingLinkReplacesExpandedPreview() throws {
+        let baseURL = try localBaseURL()
         let app = configuredApplication()
         app.launchArguments += ["-linkPeekEnabled", "YES"]
         app.launch()
         selectTab("Newest", in: app)
         // Push from a tab so no root sheet is already tracking the presentation.
         let source = app.staticTexts["Claw native link source"].firstMatch
-        XCTAssertTrue(source.waitForExistence(timeout: 30))
+        revealInStoryFeed(source, in: app)
         source.tap()
         let card = app.buttons["link-card-/s/lnktgt"]
         XCTAssertTrue(card.waitForExistence(timeout: 30))
@@ -792,7 +865,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
 
         // Exercise the running scene, without relaunching the app.
-        let url = try XCTUnwrap(URL(string: "claw://open?url=" + localBaseURL().absoluteString + "/s/lnkctx"))
+        let url = try XCTUnwrap(URL(string: "claw://open?url=" + baseURL.absoluteString + "/s/lnkctx"))
         XCUIDevice.shared.system.open(url)
         let destination = app.staticTexts["story-title-lnkctx"]
         XCTAssertTrue(destination.waitForExistence(timeout: 30))
@@ -808,14 +881,24 @@ class clawUITests: XCTestCase {
         try openLocalStory("lnkctx", in: app)
         let link = app.buttons["link-card-/~test"]
         XCTAssertTrue(link.waitForExistence(timeout: 30))
-        link.press(forDuration: 1)
+        // The comment can still be moving as the story sheet lays out.
+        // Press the card once its center has settled inside the visible area.
+        var lastFrame = CGRect.zero
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard link.exists, link.isHittable else { return false }
+            let frame = link.frame
+            defer { lastFrame = frame }
+            return frame == lastFrame && app.frame.contains(frame)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2)
         let share = app.buttons["Share Link"]
         XCTAssertTrue(share.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Open in Browser"].exists)
         // The menu should lift just the card, without loading a destination.
         let preview = app.otherElements["Preview"]
-        XCTAssertTrue(preview.exists)
-        XCTAssertEqual(preview.frame.height, link.frame.height, accuracy: 10)
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(preview.frame.height, lastFrame.height, accuracy: 10)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
         XCTAssertTrue(share.waitForNonExistence(timeout: 5))
         link.tap()
@@ -900,6 +983,7 @@ class clawUITests: XCTestCase {
         let toggle = app.buttons["toggle-comment-lnkcom"]
         XCTAssertTrue(body.waitForExistence(timeout: 30))
         XCTAssertTrue(reply.exists)
+        XCTAssertFalse(app.buttons["Open story"].exists, "Text stories have no outbound chevron.")
 
         // Press the prose above the inline link.
         body.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2)).press(forDuration: 1)

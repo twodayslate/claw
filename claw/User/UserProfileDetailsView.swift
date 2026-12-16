@@ -32,7 +32,7 @@ struct UserProfileDetailsView: View {
             }
             if let tag = user.profile?.mostCommonTag, !tag.isEmpty {
                 UserProfileRow("Most common tag") {
-                    SGNavigationLink(destination: TagStoryView(tags: [tag]), withChevron: false) {
+                    SGNavigationLink(destination: TagStoryView(tags: [tag]), presentation: .inline) {
                         Text(tag).foregroundStyle(Color.accentColor)
                     }
                 }
