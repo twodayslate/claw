@@ -762,6 +762,57 @@ private final class PendingWebpageURLProtocol: URLProtocol {
 
 extension WebpageFetcherTests {
     @MainActor
+    func testWidgetCacheBoundsTagSelectionsByLastSuccessfulSave() throws {
+        let suite = "claw.tests.widgets.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = try XCTUnwrap(URL(string: "http://localhost:3043"))
+        func cache(_ index: Int) -> WidgetCache {
+            WidgetCache(feed: .tags, tags: ["swift", "tag\(index)"], baseURL: server, defaults: defaults)
+        }
+        let hottest = WidgetCache(feed: .hottest, baseURL: server, defaults: defaults)
+        let newest = WidgetCache(feed: .newest, baseURL: server, defaults: defaults)
+        hottest.save([.placeholder])
+        newest.save([])
+        let stories = (0..<15).map { index in
+            var story = NewestStory.placeholder
+            story.short_id = String(index)
+            return story
+        }
+        for index in 0..<10 { cache(index).save(stories) }
+        XCTAssertEqual(cache(0).load(), Array(stories.prefix(10)))
+        cache(0).save([])
+        cache(10).save(stories)
+        XCTAssertEqual(cache(0).load(), [])
+        XCTAssertNil(cache(1).load())
+        for index in 2...10 { XCTAssertEqual(cache(index).load()?.count, 10) }
+        XCTAssertEqual(hottest.load(), [.placeholder])
+        XCTAssertEqual(newest.load(), [])
+    }
+
+    @MainActor
+    func testWidgetCachePrunesUnindexedTagsAndKeepsOriginsSeparate() throws {
+        let suite = "claw.tests.widgets.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefix = "tags-widget-stories-v3-"
+        let data = try JSONEncoder().encode([NewestStory.placeholder])
+        for index in 0..<15 {
+            defaults.set(data, forKey: "\(prefix)http://localhost:3043-tag\(index)")
+        }
+        let first = try XCTUnwrap(URL(string: "http://localhost:3043"))
+        let second = try XCTUnwrap(URL(string: "http://localhost:3044"))
+        let a = WidgetCache(feed: .tags, tags: ["swift"], baseURL: first, defaults: defaults)
+        let b = WidgetCache(feed: .tags, tags: ["swift"], baseURL: second, defaults: defaults)
+        a.save([.placeholder])
+        XCTAssertNil(b.load())
+        b.save([])
+        XCTAssertEqual(a.load(), [.placeholder])
+        XCTAssertEqual(b.load(), [])
+        XCTAssertEqual(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(prefix) }.count, 10)
+    }
+
+    @MainActor
     func testFeedPartialResultsPaginationAndRecovery() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WebpageURLProtocol.self]

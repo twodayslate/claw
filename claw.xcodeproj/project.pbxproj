@@ -17,6 +17,7 @@
 		F629116C251057E70065C3E9 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F629116B251057E70065C3E9 /* WidgetKit.framework */; };
 		F629116E251057E70065C3E9 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F629116D251057E70065C3E9 /* SwiftUI.framework */; };
 		F6291171251057E70065C3E9 /* hottest_widget.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6291170251057E70065C3E9 /* hottest_widget.swift */; };
+		A4431171251057E70065C3E9 /* TagsWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4431170251057E70065C3E9 /* TagsWidget.swift */; };
 		F6291174251057E80065C3E9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F6291173251057E80065C3E9 /* Assets.xcassets */; };
 		F629117A251057E80065C3E9 /* hottest.widgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F6291169251057E70065C3E9 /* hottest.widgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		F63BFF4F2909A7DC00E18B62 /* SimpleCommon in Frameworks */ = {isa = PBXBuildFile; productRef = F63BFF4E2909A7DC00E18B62 /* SimpleCommon */; };
@@ -89,6 +90,7 @@
 		F629116B251057E70065C3E9 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		F629116D251057E70065C3E9 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		F6291170251057E70065C3E9 /* hottest_widget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = hottest_widget.swift; sourceTree = "<group>"; };
+		A4431170251057E70065C3E9 /* TagsWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagsWidget.swift; sourceTree = "<group>"; };
 		F6291173251057E80065C3E9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F6291175251057E80065C3E9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F669C92C250C5DD400B1FF42 /* claw.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = claw.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -128,6 +130,9 @@
 				Stories/Hottest/HottestFetcher.swift,
 				Stories/Newest/NewestFetcher.swift,
 				Stories/NewestStory.swift,
+				Stories/WidgetCache.swift,
+				Tags/Tag.swift,
+				Tags/TagStoryFetcher.swift,
 				User/NewestUser.swift,
 			);
 			target = F6291168251057E70065C3E9 /* hottest.widgetExtension */;
@@ -201,6 +206,7 @@
 				F60000152E50000100C0DE01 /* StoryListHTMLParser.swift */,
 				F60000192E50000100C0DE01 /* LobstersHTMLParser.swift */,
 				F6291170251057E70065C3E9 /* hottest_widget.swift */,
+				A4431170251057E70065C3E9 /* TagsWidget.swift */,
 				F6291173251057E80065C3E9 /* Assets.xcassets */,
 				F60000172E50000100C0DE01 /* Info-Debug.plist */,
 				F6291175251057E80065C3E9 /* Info.plist */,
@@ -479,6 +485,7 @@
 				F60000142E50000100C0DE01 /* StoryListHTMLParser.swift in Sources */,
 				F60000182E50000100C0DE01 /* LobstersHTMLParser.swift in Sources */,
 				F6291171251057E70065C3E9 /* hottest_widget.swift in Sources */,
+				A4431171251057E70065C3E9 /* TagsWidget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
