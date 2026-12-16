@@ -62,7 +62,21 @@ Tag metadata uses its persisted cache until manually refreshed.
 Native navigation does not preload hidden WebKit feeds or story pages; voting
 and commenting load their action document on demand. Authentication and action
 changes refresh previously requested content, without loading unvisited feeds.
-The widget independently requests a timeline approximately hourly.
+Hottest, Newest, and configured Tags widgets request fresh stories approximately
+hourly. Each feed caches its last complete result separately for each server
+and tag selection.
+
+Long-press a widget and choose **Edit Widget**. Small widgets let you choose
+one or two stories and a style independently. **Background Icon** places a
+translucent symbol behind the stories, **Title and Icon** adds a header, and
+**Plain** shows just the stories. The default is one story with a background
+icon. On larger widgets, turn off **Show Title and Icon** to show one more
+story per column.
+
+For a Tags widget, search for one or more tags to show stories matching
+any of them. Leave **Custom Title**
+blank to display the selected tag names. Add another Tags widget to follow a
+different set of tags.
 
 The native loader and WebKit document navigations share process-local pacing
 and HTTP 429 cooldown handling. Profile images, WebKit subresources, and the widget's separate

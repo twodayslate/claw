@@ -1,67 +1,154 @@
+import AppIntents
 import WidgetKit
 import SwiftUI
-import Intents
 
+enum WidgetFeed: String {
+    case hottest, newest, tags
 
-struct Provider: TimelineProvider {
-    @ObservedObject var hottest = HottestFetcher()
-    
-    func getSnapshot(in context: Context, completion: @escaping (SimpleEntry) -> Void) {
-        let cachedStories = HottestWidgetCache.load()
-        let entry = SimpleEntry(date: Date(), stories: cachedStories ?? hottest.items,
-                                isIncomplete: cachedStories == nil && hottest.skippedStoryCount > 0,
-                                loadFailed: hottest.loadFailed)
-        completion(entry)
-    }
-    
-    func getTimeline(in context: Context, completion: @escaping (Timeline<SimpleEntry>) -> Void) {
-        var entries: [SimpleEntry] = []
-
-        Task {
-            var isIncomplete = false
-            var loadFailed = false
-            do {
-                try await hottest.load()
-                isIncomplete = hottest.skippedStoryCount > 0
-                if !isIncomplete {
-                    HottestWidgetCache.save(hottest.items)
-                }
-            } catch {
-                loadFailed = true
-                hottest.items = HottestWidgetCache.load() ?? []
-            }
-
-            let now = Date()
-            let entry = SimpleEntry(date: now, stories: hottest.items,
-                                    isIncomplete: isIncomplete, loadFailed: loadFailed)
-            entries.append(entry)
-            let refreshDate = Calendar.current.date(
-                byAdding: .hour,
-                value: 1,
-                to: now
-            ) ?? now.addingTimeInterval(3600)
-            let timeline = Timeline(entries: entries, policy: .after(refreshDate))
-            completion(timeline)
+    var title: LocalizedStringKey {
+        switch self {
+        case .hottest: "Hottest"
+        case .newest: "Newest"
+        case .tags: "Tags"
         }
     }
-    
-    func placeholder(in context: Context) -> SimpleEntry {
-        SimpleEntry(date: Date(), stories: nil)
+
+    var icon: String {
+        switch self {
+        case .hottest: "flame"
+        case .newest: "clock"
+        case .tags: "tag"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .hottest: .red
+        case .newest: .blue
+        case .tags: .purple
+        }
     }
 }
 
-private enum HottestWidgetCache {
-    private static let suiteName = "group.com.twodayslate.claw"
-    private static var key: String {
+enum SmallWidgetStyle: String, AppEnum {
+    case backgroundIcon = "backgroundIcon"
+    case header = "header"
+    case plain = "plain"
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Style"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .backgroundIcon: "Background Icon",
+        .header: "Title and Icon",
+        .plain: "Plain"
+    ]
+}
+
+enum SmallStoryCount: Int, AppEnum {
+    case one = 1
+    case two = 2
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Stories"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .one: "One Story",
+        .two: "Two Stories"
+    ]
+}
+
+struct WidgetOptions {
+    var showHeader = true
+    var smallStyle: SmallWidgetStyle = .backgroundIcon
+    var smallCount: SmallStoryCount = .one
+}
+
+struct FeedConfiguration: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Story Feed"
+
+    @Parameter(title: "Show Title and Icon", default: true)
+    var showHeader: Bool
+
+    @Parameter(title: "Stories", default: .one)
+    var smallCount: SmallStoryCount
+
+    @Parameter(title: "Style", default: .backgroundIcon)
+    var smallStyle: SmallWidgetStyle
+
+    static var parameterSummary: some ParameterSummary {
+        When(widgetFamily: .equalTo, .systemSmall) {
+            Summary {
+                \.$smallCount
+                \.$smallStyle
+            }
+        } otherwise: {
+            Summary {
+                \.$showHeader
+            }
+        }
+    }
+
+    var options: WidgetOptions {
+        WidgetOptions(showHeader: showHeader, smallStyle: smallStyle, smallCount: smallCount)
+    }
+}
+
+struct Provider: AppIntentTimelineProvider {
+    let feed: WidgetFeed
+
+    func snapshot(for configuration: FeedConfiguration, in context: Context) async -> SimpleEntry {
+        SimpleEntry(date: .now, stories: WidgetCache(feed: feed).load(), options: configuration.options)
+    }
+
+    func timeline(for configuration: FeedConfiguration, in context: Context) async -> Timeline<SimpleEntry> {
+        await timeline(for: configuration)
+    }
+
+    @MainActor
+    func timeline(for configuration: FeedConfiguration) async -> Timeline<SimpleEntry> {
+        let fetcher: GenericArrayFetcher<NewestStory> = feed == .hottest ? HottestFetcher() : NewestFetcher()
+        return await WidgetCache(feed: feed).timeline(fetcher: fetcher, options: configuration.options)
+    }
+
+    func placeholder(in context: Context) -> SimpleEntry {
+        SimpleEntry(date: .now, stories: nil)
+    }
+}
+
+struct WidgetCache {
+    private let suiteName = "group.com.twodayslate.claw"
+    private let key: String
+
+    init(feed: WidgetFeed, tags: [String] = []) {
         let baseURL = APIConfiguration.shared.baseURL
         var origin = URLComponents()
         origin.scheme = baseURL.scheme
         origin.host = baseURL.host
         origin.port = baseURL.port
-        return "hottest-widget-stories-v3-\(origin.string ?? baseURL.absoluteString)"
+        let suffix = tags.isEmpty ? "" : "-\(tags.joined(separator: ","))"
+        key = "\(feed.rawValue)-widget-stories-v3-\(origin.string ?? baseURL.absoluteString)\(suffix)"
     }
 
-    static func load() -> [NewestStory]? {
+    @MainActor
+    func timeline(
+        fetcher: GenericArrayFetcher<NewestStory>,
+        tagTitle: String? = nil,
+        options: WidgetOptions
+    ) async -> Timeline<SimpleEntry> {
+        var entry: SimpleEntry
+        do {
+            try await fetcher.load()
+            let incomplete = fetcher.skippedStoryCount > 0
+            if !incomplete {
+                save(fetcher.items)
+            }
+            entry = SimpleEntry(date: Date(), stories: fetcher.items, isIncomplete: incomplete)
+        } catch {
+            entry = SimpleEntry(date: Date(), stories: load() ?? [], loadFailed: true)
+        }
+        entry.tagTitle = tagTitle
+        entry.options = options
+        return Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(3600)))
+    }
+
+    func load() -> [NewestStory]? {
         guard let defaults = UserDefaults(suiteName: suiteName),
               let data = defaults.data(forKey: key) else {
             return nil
@@ -69,7 +156,7 @@ private enum HottestWidgetCache {
         return try? JSONDecoder().decode([NewestStory].self, from: data)
     }
 
-    static func save(_ stories: [NewestStory]) {
+    func save(_ stories: [NewestStory]) {
         guard let data = try? JSONEncoder().encode(stories) else {
             return
         }
@@ -82,41 +169,89 @@ struct SimpleEntry: TimelineEntry {
     let stories: [NewestStory]?
     var isIncomplete = false
     var loadFailed = false
+    var tagTitle: String?
+    var options = WidgetOptions()
 }
 
-extension View {
-    func fixupContainerBackgroundWidget<V>(@ViewBuilder content: () -> V) -> some View where V: View {
-        if #available(iOS 17, *) {
-            return self.containerBackground(for: .widget, alignment: .center, content: {
-                content()
-            })
-        } else {
-            return self.background {
-                content()
-            }
+struct StoryWidgetView: View {
+    let feed: WidgetFeed
+    let entry: SimpleEntry
+    @Environment(\.widgetFamily) private var family
+
+    private var showHeader: Bool {
+        family == .systemSmall ? entry.options.smallStyle == .header : entry.options.showHeader
+    }
+
+    private var rowAlignment: Alignment {
+        showHeader ? .topLeading : .leading
+    }
+
+    private var rowCount: Int {
+        let extraRow = showHeader ? 0 : 1
+        #if compiler(>=6.4)
+        if #available(iOS 27, *), family == .systemExtraLargePortrait { return 8 + extraRow }
+        #endif
+        switch family {
+        case .systemSmall: return entry.options.smallCount.rawValue
+        case .systemMedium: return 2 + extraRow
+        default: return 4 + extraRow
         }
     }
-}
-
-struct hottest_widgetEntryView : View {
-    var entry: Provider.Entry
-    
-    @ObservedObject var hottest = HottestFetcher()
-    @Environment(\.widgetFamily) var family
 
     var body: some View {
-        VStack(alignment: .leading) {
-            if entry.loadFailed && entry.stories?.isEmpty != false {
+        VStack(alignment: .leading, spacing: 4) {
+            if showHeader {
+                HStack(spacing: 4) {
+                    Image(systemName: feed.icon)
+                    if let title = entry.tagTitle {
+                        Text(title)
+                    } else {
+                        Text(feed.title)
+                    }
+                }
+                .font(family == .systemSmall ? .caption.bold() : .subheadline.bold())
+                .lineLimit(1)
+                .foregroundStyle(feed.color)
+                .layoutPriority(1)
+                Divider()
+            }
+
+            if feed == .tags && entry.tagTitle == nil {
+                Text("Edit this widget to choose tags.")
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if entry.loadFailed && entry.stories?.isEmpty != false {
                 Label("Stories unavailable", systemImage: "exclamationmark.triangle")
                     .font(.callout)
+            } else if entry.stories?.isEmpty == true {
+                WidgetEmptyStateView()
             } else if family == .systemSmall {
-                SmallestHottestWidgetView(entry: entry)
-            } else if family == .systemMedium {
-                MediumHottestWidgetView(entry: entry)
-            } else if family == .systemLarge {
-                LargeHottestWidgetView(entry: entry)
+                Group {
+                    if rowCount == 1 || entry.stories?.count == 1 {
+                        SmallStoryView(story: entry.stories?.first)
+                    } else {
+                        StoryColumn(stories: entry.stories?.prefix(rowCount), rows: rowCount, rowAlignment: .leading)
+                    }
+                }
+                .background(alignment: .topLeading) {
+                    if entry.options.smallStyle == .backgroundIcon {
+                        Image(systemName: feed.icon)
+                            .font(.system(size: 125))
+                            .foregroundStyle(feed.color)
+                            .opacity(0.22)
+                            .offset(x: -25, y: -25)
+                            .accessibilityHidden(true)
+                    }
+                }
+            } else if family == .systemExtraLarge && (entry.stories?.count ?? 2 * rowCount) > rowCount {
+                HStack(spacing: 16) {
+                    StoryColumn(stories: entry.stories?.prefix(rowCount), rows: rowCount, rowAlignment: rowAlignment)
+                    Divider()
+                    StoryColumn(stories: entry.stories?.dropFirst(rowCount).prefix(rowCount), rows: rowCount, rowAlignment: rowAlignment)
+                }
             } else {
-                Text(entry.date, style: .time)
+                StoryColumn(stories: entry.stories?.prefix(rowCount), rows: rowCount, rowAlignment: rowAlignment)
             }
             if entry.isIncomplete {
                 Label("Some stories unavailable", systemImage: "exclamationmark.triangle")
@@ -129,94 +264,74 @@ struct hottest_widgetEntryView : View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding()
-        .fixupContainerBackgroundWidget {
+        .containerBackground(for: .widget) {
             Color(UIColor.systemBackground)
                 .opacity(0.5)
                 .ignoresSafeArea()
         }
-
     }
 }
 
-struct SmallestHottestWidgetView: View {
-    var entry: Provider.Entry
-    
+struct SmallStoryView: View {
+    let story: NewestStory?
+
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            Image(systemName: "flame")
-                .ignoresSafeArea()
-                .font(Font.system(size: 125))
-                .foregroundColor(.red)
-                .opacity(0.4)
-                .padding([.top, .leading], -25)
-            VStack(alignment: .leading) {
+        let content = story ?? .placeholder
+        VStack(alignment: .leading, spacing: 4) {
+            Spacer(minLength: 0)
+            Text(content.title)
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 0)
+            HStack(spacing: 4) {
+                VStack(alignment: .leading) {
+                    Text(content.submitter_user).font(.caption)
+                    Text(content.time_ago).font(.caption2)
+                }
                 Spacer(minLength: 0)
-                if let stories = entry.stories, let story = stories.first {
-                    Text(story.title)
-                        .font(.subheadline)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Spacer(minLength: 0)
-                    HStack(alignment: .center, spacing: 4.0) {
-                        VStack(alignment: .leading) {
-                            Text("\(story.submitter_user)").font(.caption)
-                            Text("\(story.time_ago)").font(.caption2)
-                        }
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        Spacer(minLength: 0)
-                        Text("\(Image(systemName: "arrow.up")) \(story.displayedScore)").font(.footnote)
-                    }
-                    .foregroundColor(.gray)
-                    .widgetURL(URL(string: "claw://open?url=\(story.short_id_url)"))
-                } else if entry.stories != nil {
-                    WidgetEmptyStateView()
-                } else {
-                    Spacer(minLength: 0)
-                    Text("A redacted title goes here")
-                        .font(.subheadline)
-                        .redacted(reason: .placeholder)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Spacer(minLength: 0)
-                    HStack(alignment: .center, spacing: 4.0) {
-                        VStack(alignment: .leading) {
-                            Text("username").font(.caption).redacted(reason: .placeholder)
-                            Text("some time ago").font(.caption2).redacted(reason: .placeholder)
-                        }.lineLimit(1).minimumScaleFactor(0.5)
-                        Spacer(minLength: 0)
-                        Text("\(Image(systemName: "arrow.up")) -").font(.footnote)
-                    }.foregroundColor(.gray)
-                }
+                StoryScore(score: content.displayedScore).font(.footnote)
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .foregroundStyle(.secondary)
+            .layoutPriority(1)
+        }
+        .redacted(reason: story == nil ? .placeholder : [])
+        .widgetURL(story.flatMap { URL(string: "claw://open?url=\($0.short_id_url)") })
+    }
+}
+
+struct StoryScore: View {
+    let score: String
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "arrow.up")
+            Text(score)
         }
     }
 }
 
-struct MediumHottestWidgetView: View {
-    var entry: Provider.Entry
-    
+struct StoryColumn: View {
+    let stories: ArraySlice<NewestStory>?
+    let rows: Int
+    let rowAlignment: Alignment
+
     var body: some View {
-        Text("\(Image(systemName: "flame"))").foregroundColor(.red)
-        Divider()
-        
-        if let stories = entry.stories {
-            if stories.isEmpty {
-                WidgetEmptyStateView()
+        VStack(alignment: .leading, spacing: 4) {
+            if let stories {
+                ForEach(stories) { story in
+                    StoryRow(story: story)
+                        .frame(maxHeight: .infinity, alignment: rowAlignment)
+                }
             } else {
-                let visibleStories = Array(stories.prefix(2))
-                ForEach(visibleStories) { story in
-                    LargeStoryView(story: story)
-                    if story != visibleStories.last {
-                        Spacer()
-                    }
+                ForEach(0..<rows, id: \.self) { _ in
+                    StoryRow(story: nil)
+                        .frame(maxHeight: .infinity, alignment: rowAlignment)
                 }
             }
-        } else {
-            Spacer()
-            LargeStoryView(story: nil)
-            Spacer()
-            LargeStoryView(story: nil)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -234,105 +349,110 @@ struct WidgetEmptyStateView: View {
     }
 }
 
-struct LargeStoryView: View {
-    var story: NewestStory?
-    
+struct StoryRow: View {
+    let story: NewestStory?
+
     var body: some View {
-        if let story = story {
-            Link(destination: URL(string: "claw://open?url=\(story.short_id_url)") ?? URL(string: "claw://")!) {
-                Text(story.title)
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(alignment: .center, spacing: 4.0) {
-                    Text("via").font(.caption)
-                    Text("\(story.submitter_user)").font(.caption)
-                    Text("\(story.time_ago)").font(.caption)
-                    Spacer(minLength: 0)
-                    Text("\(Image(systemName: "arrow.up")) \(story.displayedScore)").font(.footnote)
-                }.foregroundColor(.gray)
+        if let story, let destination = URL(string: "claw://open?url=\(story.short_id_url)") {
+            Link(destination: destination) {
+                StoryRowContent(story: story)
             }
+            .buttonStyle(.plain)
         } else {
-            Text("A title here but it is redacted...")
-                .font(.subheadline)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            StoryRowContent(story: .placeholder)
                 .redacted(reason: .placeholder)
-            HStack(alignment: .center, spacing: 4.0) {
-                Text("via").font(.caption)
-                Text("username").font(.caption).redacted(reason: .placeholder)
-                Text("some tiem ago").font(.caption).redacted(reason: .placeholder)
-                Spacer(minLength: 0)
-                Text("\(Image(systemName: "arrow.up")) -").font(.footnote)
-            }.foregroundColor(.gray)
         }
     }
 }
 
-struct LargeHottestWidgetView: View {
-    var entry: Provider.Entry
-    
+struct StoryRowContent: View {
+    let story: NewestStory
+
     var body: some View {
-        Text("\(Image(systemName: "flame"))").foregroundColor(.red)
-        Divider()
-        if let stories = entry.stories {
-            if stories.isEmpty {
-                WidgetEmptyStateView()
-            } else {
-                let visibleStories = Array(stories.prefix(4))
-                ForEach(visibleStories) { story in
-                    LargeStoryView(story: story)
-                    if story != visibleStories.last {
-                        Spacer()
+        VStack(alignment: .leading, spacing: 2) {
+            Text(story.title)
+                .font(.subheadline)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) {
+                        Text("via \(story.submitter_user)")
+                        Text(story.time_ago)
                     }
+                    Text(story.time_ago)
                 }
+                Spacer(minLength: 0)
+                StoryScore(score: story.displayedScore)
             }
-        } else {
-            Spacer()
-            LargeStoryView(story: nil)
-            Spacer()
-            LargeStoryView(story: nil)
-            Spacer()
-            LargeStoryView(story: nil)
-            Spacer()
-            LargeStoryView(story: nil)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .layoutPriority(1)
         }
     }
 }
 
+extension WidgetFeed {
+    static var families: [WidgetFamily] {
+        var sizes: [WidgetFamily] = [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge]
+        #if compiler(>=6.4)
+        if #available(iOS 27, *) { sizes.append(.systemExtraLargePortrait) }
+        #endif
+        return sizes
+    }
+
+    @MainActor
+    var configuration: some WidgetConfiguration {
+        let feed = self
+        return AppIntentConfiguration(
+            kind: "\(feed.rawValue)_widget",
+            intent: FeedConfiguration.self,
+            provider: Provider(feed: feed)
+        ) { entry in
+            StoryWidgetView(feed: feed, entry: entry)
+        }
+        .configurationDisplayName(feed.title)
+        .description(feed == .hottest ? "The hottest stories from Lobsters" : "The newest stories from Lobsters")
+        .supportedFamilies(Self.families)
+    }
+}
+
+struct HottestWidget: Widget {
+    var body: some WidgetConfiguration { WidgetFeed.hottest.configuration }
+}
+
+struct NewestWidget: Widget {
+    var body: some WidgetConfiguration { WidgetFeed.newest.configuration }
+}
 
 @main
-struct hottest_widget: Widget {
-    let kind: String = "hottest_widget"
-
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: Provider()) { entry in
-            hottest_widgetEntryView(entry: entry)
-        }
-        .configurationDisplayName("Hottest")
-        .description("The hottest stories from Lobsters now in a widget")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+struct ClawWidgets: WidgetBundle {
+    var body: some Widget {
+        HottestWidget()
+        NewestWidget()
+        TagsWidget()
     }
 }
 
-struct hottest_widget_Previews: PreviewProvider {
+struct StoryWidgetPreviews: PreviewProvider {
     static var previews: some View {
-        let generic_stories = [NewestStory(short_id: "whatever", short_id_url: ".", created_at: ".", title: "The compositor is evil", url: ".", score: 45, flags: 0, comment_count: 4, description: "", comments_url: ".", submitter_user: "placeholder", user_is_author: false, tags: ["tag1", "tag2"]), NewestStory(short_id: "whatever", short_id_url: ".", created_at: ".", title: "spawnfest/bakeware - Compile Elixir applications into single, easily distributed executable binaries", url: ".", score: 45, flags: 0, comment_count: 4, description: "", comments_url: ".", submitter_user: "placeholder", user_is_author: false, tags: ["tag1", "tag2"]), NewestStory(short_id: "whatever", short_id_url: ".", created_at: ".", title: "Semantic Import Versioning is unsound ", url: ".", score: 45, flags: 0, comment_count: 4, description: "", comments_url: ".", submitter_user: "placeholder", user_is_author: false, tags: ["tag1", "tag2"]), NewestStory(short_id: "whatever", short_id_url: ".", created_at: ".", title: "Launching the 2020 State of Rust Survey ", url: ".", score: 45, flags: 0, comment_count: 4, description: "", comments_url: ".", submitter_user: "placeholder", user_is_author: false, tags: ["tag1", "tag2"]), NewestStory(short_id: "whatever", short_id_url: ".", created_at: ".", title: "spawnfest/bakeware - Compile Elixir applications into single, easily distributed executable binaries ", url: ".", score: 45, flags: 0, comment_count: 4, description: "", comments_url: ".", submitter_user: "placeholder", user_is_author: false, tags: ["tag1", "tag2"])]
-        Group {
-            hottest_widgetEntryView(entry: SimpleEntry(date: Date(), stories: []))
-                .previewContext(WidgetPreviewContext(family: .systemSmall))
-            hottest_widgetEntryView(entry: SimpleEntry(date: Date(), stories: generic_stories))
-                .previewContext(WidgetPreviewContext(family: .systemSmall))
-            hottest_widgetEntryView(entry: SimpleEntry(date: Date(), stories: generic_stories))
-                .previewContext(WidgetPreviewContext(family: .systemSmall))
+        let stories = (1...8).map { index in
+            var story = NewestStory.placeholder
+            story.short_id = String(index)
+            story.title = "Story \(index) about building software for mobile devices"
+            return story
+        }
+        ForEach(WidgetFeed.families, id: \.self) { family in
+            StoryWidgetView(feed: .tags, entry: SimpleEntry(date: Date(), stories: stories, tagTitle: "ios, swift"))
+                .previewContext(WidgetPreviewContext(family: family))
+            StoryWidgetView(feed: .hottest, entry: SimpleEntry(date: Date(), stories: stories))
+                .previewContext(WidgetPreviewContext(family: family))
+            StoryWidgetView(feed: .hottest, entry: SimpleEntry(date: Date(), stories: []))
+                .previewContext(WidgetPreviewContext(family: family))
+            StoryWidgetView(feed: .newest, entry: SimpleEntry(date: Date(), stories: stories))
                 .environment(\.colorScheme, .dark)
-            hottest_widgetEntryView(entry: SimpleEntry(date: Date(), stories: generic_stories))
-                .previewContext(WidgetPreviewContext(family: .systemMedium))
-            hottest_widgetEntryView(entry: SimpleEntry(date: Date(), stories: []))
-                .previewContext(WidgetPreviewContext(family: .systemMedium))
-            hottest_widgetEntryView(entry: SimpleEntry(date: Date(), stories: generic_stories))
-                .previewContext(WidgetPreviewContext(family: .systemLarge))
-            hottest_widgetEntryView(entry: SimpleEntry(date: Date(), stories: []))
-                .previewContext(WidgetPreviewContext(family: .systemLarge))
-        }.previewLayout(.sizeThatFits)
-        
+                .previewContext(WidgetPreviewContext(family: family))
+        }
     }
 }
