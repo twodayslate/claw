@@ -63,8 +63,9 @@ Native navigation does not preload hidden WebKit feeds or story pages; voting
 and commenting load their action document on demand. Authentication and action
 changes refresh previously requested content, without loading unvisited feeds.
 Hottest, Newest, and configured Tags widgets request fresh stories approximately
-hourly. Each feed caches its last complete result separately for each server
-and tag selection.
+hourly. Each feed caches up to ten stories from its last complete refresh.
+The Tags widget keeps the ten most recently refreshed server and tag
+combinations. Hottest and Newest have separate caches for each server.
 
 Long-press a widget and choose **Edit Widget**. Small widgets let you choose
 one or two stories and a style independently. **Background Icon** places a

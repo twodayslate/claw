@@ -130,6 +130,7 @@
 				Stories/Hottest/HottestFetcher.swift,
 				Stories/Newest/NewestFetcher.swift,
 				Stories/NewestStory.swift,
+				Stories/WidgetCache.swift,
 				Tags/Tag.swift,
 				Tags/TagStoryFetcher.swift,
 				User/NewestUser.swift,

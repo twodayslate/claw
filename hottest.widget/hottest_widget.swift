@@ -2,9 +2,7 @@ import AppIntents
 import WidgetKit
 import SwiftUI
 
-enum WidgetFeed: String {
-    case hottest, newest, tags
-
+extension WidgetFeed {
     var title: LocalizedStringKey {
         switch self {
         case .hottest: "Hottest"
@@ -112,20 +110,7 @@ struct Provider: AppIntentTimelineProvider {
     }
 }
 
-struct WidgetCache {
-    private let suiteName = "group.com.twodayslate.claw"
-    private let key: String
-
-    init(feed: WidgetFeed, tags: [String] = []) {
-        let baseURL = APIConfiguration.shared.baseURL
-        var origin = URLComponents()
-        origin.scheme = baseURL.scheme
-        origin.host = baseURL.host
-        origin.port = baseURL.port
-        let suffix = tags.isEmpty ? "" : "-\(tags.joined(separator: ","))"
-        key = "\(feed.rawValue)-widget-stories-v3-\(origin.string ?? baseURL.absoluteString)\(suffix)"
-    }
-
+extension WidgetCache {
     @MainActor
     func timeline(
         fetcher: GenericArrayFetcher<NewestStory>,
@@ -146,21 +131,6 @@ struct WidgetCache {
         entry.tagTitle = tagTitle
         entry.options = options
         return Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(3600)))
-    }
-
-    func load() -> [NewestStory]? {
-        guard let defaults = UserDefaults(suiteName: suiteName),
-              let data = defaults.data(forKey: key) else {
-            return nil
-        }
-        return try? JSONDecoder().decode([NewestStory].self, from: data)
-    }
-
-    func save(_ stories: [NewestStory]) {
-        guard let data = try? JSONEncoder().encode(stories) else {
-            return
-        }
-        UserDefaults(suiteName: suiteName)?.set(data, forKey: key)
     }
 }
 
