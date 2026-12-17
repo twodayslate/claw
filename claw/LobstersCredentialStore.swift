@@ -58,6 +58,8 @@ struct StoredLobstersCookie: Codable, Equatable {
     let isHTTPOnly: Bool
     // Saved only after the server confirms which account owns this cookie.
     let username: String?
+    // Legacy logins keep their nil identifier until the session ends.
+    fileprivate(set) var sessionID: UUID?
 
     init?(_ cookie: HTTPCookie, for url: URL, username: String? = nil) {
         guard cookie.name == LobstersCredentialStore.cookieName,
@@ -158,8 +160,18 @@ struct LobstersCredentialStore: Sendable {
     }
 
     func saveCookie(_ cookie: HTTPCookie, for url: URL, username: String? = nil) throws {
-        guard let storedCookie = StoredLobstersCookie(cookie, for: url, username: username) else {
+        guard var storedCookie = StoredLobstersCookie(cookie, for: url, username: username) else {
             throw KeychainError.invalidCookie
+        }
+
+        // Cookie renewal keeps the current login. Deletion or a different
+        // verified owner starts a new session even if a username returns.
+        if let username, !username.isEmpty {
+            if let previous = try loadCookie(for: url), previous.username == username {
+                storedCookie.sessionID = previous.sessionID
+            } else {
+                storedCookie.sessionID = UUID()
+            }
         }
 
         let data = try JSONEncoder().encode(storedCookie)

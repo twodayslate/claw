@@ -146,6 +146,13 @@ enum LobstersStoredCredentialPolicy: Sendable {
     case always
     case never
 
+    func cookie(for url: URL, in store: LobstersCredentialStore) throws -> StoredLobstersCookie? {
+        guard allowsStoredCredentials,
+              let cookie = try store.loadCookie(for: url),
+              !cookie.isSecure || url.scheme == "https" else { return nil }
+        return cookie
+    }
+
     var allowsStoredCredentials: Bool {
         switch self {
         case .verifiedEntitlement:
@@ -246,12 +253,10 @@ final class LobstersPageLoader: @unchecked Sendable {
     }
 
     private func attachStoredCookie(to request: inout URLRequest) throws {
-        guard storedCredentialPolicy.allowsStoredCredentials,
-              request.value(forHTTPHeaderField: "Cookie") == nil,
+        guard request.value(forHTTPHeaderField: "Cookie") == nil,
               let url = request.url,
               APIConfiguration.shared.isLobstersURL(url),
-              let cookie = try credentialStore.loadCookie(for: url),
-              !cookie.isSecure || url.scheme == "https" else { return }
+              let cookie = try storedCredentialPolicy.cookie(for: url, in: credentialStore) else { return }
         request.setValue(cookie.requestHeaderValue, forHTTPHeaderField: "Cookie")
     }
 

@@ -117,7 +117,7 @@ struct TagsProvider: AppIntentTimelineProvider {
         }
         let tags = configuration.selection
         return await WidgetCache(feed: .tags, tags: tags)
-            .timeline(fetcher: TagStoryFetcher(tags: tags), tagTitle: header, options: configuration.options)
+            .timeline(tagTitle: header, options: configuration.options)
     }
 }
 

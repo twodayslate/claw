@@ -101,8 +101,7 @@ struct Provider: AppIntentTimelineProvider {
 
     @MainActor
     func timeline(for configuration: FeedConfiguration) async -> Timeline<SimpleEntry> {
-        let fetcher: GenericArrayFetcher<NewestStory> = feed == .hottest ? HottestFetcher() : NewestFetcher()
-        return await WidgetCache(feed: feed).timeline(fetcher: fetcher, options: configuration.options)
+        await WidgetCache(feed: feed).timeline(options: configuration.options)
     }
 
     func placeholder(in context: Context) -> SimpleEntry {
@@ -113,18 +112,13 @@ struct Provider: AppIntentTimelineProvider {
 extension WidgetCache {
     @MainActor
     func timeline(
-        fetcher: GenericArrayFetcher<NewestStory>,
         tagTitle: String? = nil,
         options: WidgetOptions
     ) async -> Timeline<SimpleEntry> {
         var entry: SimpleEntry
         do {
-            try await fetcher.load()
-            let incomplete = fetcher.skippedStoryCount > 0
-            if !incomplete {
-                save(fetcher.items)
-            }
-            entry = SimpleEntry(date: Date(), stories: fetcher.items, isIncomplete: incomplete)
+            let result = try await refresh()
+            entry = SimpleEntry(date: Date(), stories: result.stories, isIncomplete: result.skippedStoryCount > 0)
         } catch {
             entry = SimpleEntry(date: Date(), stories: load() ?? [], loadFailed: true)
         }

@@ -4,6 +4,7 @@
 //
 
 import XCTest
+import Security
 import WebKit
 import StoreKitTest
 import StoreKit
@@ -761,6 +762,212 @@ private final class PendingWebpageURLProtocol: URLProtocol {
 }
 
 extension WebpageFetcherTests {
+    @MainActor
+    func testWidgetCacheIsolatesAccountsAndRejectsLateWrites() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        config.httpCookieStorage = nil
+        let session = URLSession(configuration: config)
+        defer {
+            WebpageURLProtocol.requestHandler = nil
+            session.invalidateAndCancel()
+        }
+        let suite = "claw.tests.widgets.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = LobstersCredentialStore(service: suite, accessGroup: nil)
+        let server = APIConfiguration.shared.baseURL
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? store.deleteCookie(for: server)
+        }
+        func signIn(_ username: String?) throws {
+            let cookie = try XCTUnwrap(HTTPCookie(properties: [
+                .name: LobstersCredentialStore.cookieName, .value: UUID().uuidString,
+                .domain: server.host!, .path: "/"
+            ]))
+            try store.saveCookie(cookie, for: server, username: username)
+        }
+
+        for feed in [WidgetFeed.hottest, .newest, .tags] {
+            let tags = feed == .tags ? ["swift"] : []
+            func cache(_ policy: LobstersStoredCredentialPolicy = .always) -> WidgetCache {
+                WidgetCache(feed: feed, tags: tags, credentialStore: store, policy: policy, defaults: defaults)
+            }
+            let suffix = tags.isEmpty ? "" : "-swift"
+            let key = "\(feed.rawValue)-widget-stories-v3-\(server.absoluteString)\(suffix)"
+            defaults.set(try JSONEncoder().encode([NewestStory.placeholder]), forKey: key)
+            XCTAssertNil(cache().load(), "Legacy entries have no owner")
+            try signIn("alice")
+            let alice = cache()
+            alice.save([.placeholder])
+            try signIn("alice")
+            XCTAssertEqual(cache().load(), [.placeholder], "Cookie rotation preserves offline fallback")
+            XCTAssertNil(cache(.never).load())
+
+            let expectedCookie = try XCTUnwrap(store.loadCookie(for: server))
+            WebpageURLProtocol.requestHandler = { request in
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), expectedCookie.requestHeaderValue)
+                try signIn("bob")
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, Data("<ol class='stories'></ol>".utf8))
+            }
+            do {
+                _ = try await alice.refresh(session: session)
+                XCTFail("A response for the previous account must not reach the timeline")
+            } catch is CancellationError {}
+            XCTAssertNil(alice.load())
+            XCTAssertNil(cache().load())
+            let bob = cache()
+            bob.save([])
+            alice.save([.placeholder])
+            XCTAssertEqual(cache().load(), [])
+
+            try store.deleteCookie(for: server)
+            XCTAssertNil(bob.load())
+            XCTAssertNil(cache().load())
+            cache().save([.placeholder])
+            bob.save([])
+            XCTAssertEqual(cache().load(), [.placeholder])
+
+            try signIn(nil)
+            let unverified = cache()
+            XCTAssertNil(unverified.load(), "An unverified cookie is not anonymous")
+            WebpageURLProtocol.requestHandler = { request in
+                XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, Data("<ol class='stories'></ol>".utf8))
+            }
+            let publicFeed = try await unverified.refresh(session: session)
+            XCTAssertTrue(publicFeed.stories.isEmpty)
+            XCTAssertNil(unverified.load())
+            try store.deleteCookie(for: server)
+            XCTAssertEqual(cache().load(), [.placeholder])
+        }
+    }
+
+    @MainActor
+    func testVerifiedLegacySessionPreservesWidgetFallbackThroughRenewal() throws {
+        let server = try XCTUnwrap(URL(string: "http://localhost:3093"))
+        let suite = "claw.tests.widgets.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = LobstersCredentialStore(service: suite, accessGroup: nil)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? store.deleteCookie(for: server)
+        }
+
+        // Before session IDs, verified Keychain entries contained only the
+        // cookie and username. The widget can run before the upgraded app.
+        let legacy = """
+        {"name":"lobster_trap","value":"old","domain":"localhost","path":"/",
+         "isSecure":false,"isHTTPOnly":true,"username":"alice"}
+        """
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: suite,
+            kSecAttrAccount as String: "localhost:3093",
+            kSecValueData as String: Data(legacy.utf8)
+        ]
+        XCTAssertEqual(SecItemAdd(query as CFDictionary, nil), errSecSuccess)
+        XCTAssertEqual(try store.loadCookie(for: server)?.username, "alice")
+
+        func caches() -> [WidgetCache] {
+            [WidgetFeed.hottest, .newest, .tags].map { feed in
+                WidgetCache(feed: feed, tags: feed == .tags ? ["swift"] : [], baseURL: server,
+                            credentialStore: store, policy: .always, defaults: defaults)
+            }
+        }
+        let original = caches()
+        for cache in original { cache.save([.placeholder]) }
+        let renewed = try XCTUnwrap(HTTPCookie(properties: [
+            .name: LobstersCredentialStore.cookieName, .value: "renewed",
+            .domain: "localhost", .path: "/"
+        ]))
+        try store.saveCookie(renewed, for: server, username: "alice")
+        XCTAssertEqual(try store.loadCookie(for: server)?.value, "renewed")
+        for cache in caches() { XCTAssertEqual(cache.load(), [.placeholder]) }
+
+        try store.deleteCookie(for: server)
+        try store.saveCookie(renewed, for: server, username: "alice")
+        for cache in original { cache.save([]) }
+        for cache in caches() { XCTAssertNil(cache.load()) }
+    }
+
+    @MainActor
+    func testWidgetRejectsResponseAfterSameAccountSignsBackIn() async throws {
+        let server = APIConfiguration.shared.baseURL
+        let suite = "claw.tests.widgets.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = LobstersCredentialStore(service: suite, accessGroup: nil)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        config.httpCookieStorage = nil
+        let session = URLSession(configuration: config)
+        defer {
+            WebpageURLProtocol.requestHandler = nil
+            session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: suite)
+            try? store.deleteCookie(for: server)
+        }
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: LobstersCredentialStore.cookieName, .value: "local-session",
+            .domain: server.host!, .path: "/"
+        ]))
+        for feed in [WidgetFeed.hottest, .newest, .tags] {
+            func cache() -> WidgetCache {
+                WidgetCache(feed: feed, tags: feed == .tags ? ["swift"] : [],
+                            credentialStore: store, policy: .always, defaults: defaults)
+            }
+            try store.saveCookie(cookie, for: server, username: "alice")
+            let original = cache()
+            original.save([.placeholder])
+            WebpageURLProtocol.requestHandler = { request in
+                try store.deleteCookie(for: server)
+                // Even an identical cookie must not revive a signed-out session.
+                try store.saveCookie(cookie, for: server, username: "alice")
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, Data("<ol class='stories'></ol>".utf8))
+            }
+            do {
+                _ = try await original.refresh(session: session)
+                XCTFail("The previous login's response reached the timeline")
+            } catch is CancellationError {}
+            XCTAssertNil(cache().load())
+            cache().save([.placeholder])
+            original.save([])
+            XCTAssertEqual(cache().load(), [.placeholder])
+        }
+    }
+
+    @MainActor
+    func testLocalWidgetRefresh() async throws {
+        guard ["localhost", "127.0.0.1"].contains(APIConfiguration.shared.baseURL.host) else {
+            throw XCTSkip("Widget integration requires the local Lobsters server")
+        }
+        let suite = "claw.tests.widgets.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var tags = [String]()
+        for feed in [WidgetFeed.hottest, .newest, .tags] {
+            let cache = WidgetCache(feed: feed, tags: tags, policy: .never, defaults: defaults)
+            let result: ParsedStoryList
+            do {
+                result = try await cache.refresh()
+            } catch let error as URLError where error.code == .cannotConnectToHost {
+                throw XCTSkip("The disposable local Lobsters server is not running.")
+            }
+            XCTAssertFalse(result.stories.isEmpty)
+            XCTAssertEqual(result.skippedStoryCount, 0)
+            XCTAssertEqual(cache.load(), Array(result.stories.prefix(10)))
+            if feed == .newest {
+                tags = [try XCTUnwrap(result.stories.first?.tags.first)]
+            }
+        }
+    }
+
     @MainActor
     func testWidgetCacheBoundsTagSelectionsByLastSuccessfulSave() throws {
         let suite = "claw.tests.widgets.\(UUID())"
