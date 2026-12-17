@@ -830,9 +830,65 @@ extension WebpageFetcherTests {
             XCTAssertEqual(cache().load(), [.placeholder])
 
             try signIn(nil)
-            XCTAssertNil(cache().load(), "An unverified cookie is not anonymous")
-            cache().save([])
+            let unverified = cache()
+            XCTAssertNil(unverified.load(), "An unverified cookie is not anonymous")
+            WebpageURLProtocol.requestHandler = { request in
+                XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, Data("<ol class='stories'></ol>".utf8))
+            }
+            let publicFeed = try await unverified.refresh(session: session)
+            XCTAssertTrue(publicFeed.stories.isEmpty)
+            XCTAssertNil(unverified.load())
             try store.deleteCookie(for: server)
+            XCTAssertEqual(cache().load(), [.placeholder])
+        }
+    }
+
+    @MainActor
+    func testWidgetRejectsResponseAfterSameAccountSignsBackIn() async throws {
+        let server = APIConfiguration.shared.baseURL
+        let suite = "claw.tests.widgets.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = LobstersCredentialStore(service: suite, accessGroup: nil)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        config.httpCookieStorage = nil
+        let session = URLSession(configuration: config)
+        defer {
+            WebpageURLProtocol.requestHandler = nil
+            session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: suite)
+            try? store.deleteCookie(for: server)
+        }
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: LobstersCredentialStore.cookieName, .value: "local-session",
+            .domain: server.host!, .path: "/"
+        ]))
+        for feed in [WidgetFeed.hottest, .newest, .tags] {
+            func cache() -> WidgetCache {
+                WidgetCache(feed: feed, tags: feed == .tags ? ["swift"] : [],
+                            credentialStore: store, policy: .always, defaults: defaults)
+            }
+            try store.saveCookie(cookie, for: server, username: "alice")
+            let original = cache()
+            original.save([.placeholder])
+            WebpageURLProtocol.requestHandler = { request in
+                try store.deleteCookie(for: server)
+                // Even an identical cookie must not revive a signed-out session.
+                try store.saveCookie(cookie, for: server, username: "alice")
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, Data("<ol class='stories'></ol>".utf8))
+            }
+            do {
+                _ = try await original.refresh(session: session)
+                XCTFail("The previous login's response reached the timeline")
+            } catch is CancellationError {}
+            XCTAssertNil(cache().load())
+            cache().save([.placeholder])
+            original.save([])
             XCTAssertEqual(cache().load(), [.placeholder])
         }
     }

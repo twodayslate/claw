@@ -13,16 +13,19 @@ struct WidgetCache {
 
     private enum Audience: Codable, Equatable {
         case anonymous
-        case account(String)
+        case unverified
+        case account(String, sessionID: UUID?)
 
-        init?(cookie: StoredLobstersCookie?) {
+        init(cookie: StoredLobstersCookie?) {
             guard let cookie else {
                 self = .anonymous
                 return
             }
-            // Legacy cookies have no verified owner. Never treat one as anonymous.
-            guard let username = cookie.username, !username.isEmpty else { return nil }
-            self = .account(username)
+            guard let username = cookie.username, !username.isEmpty else {
+                self = .unverified
+                return
+            }
+            self = .account(username, sessionID: cookie.sessionID)
         }
     }
 
@@ -92,7 +95,11 @@ struct WidgetCache {
         let cookie = try policy.cookie(for: url, in: credentialStore)
         guard Audience(cookie: cookie) == audience else { throw CancellationError() }
         var request = URLRequest(url: url)
-        request.setValue(cookie?.requestHeaderValue, forHTTPHeaderField: "Cookie")
+        // Until the app verifies a legacy cookie's owner, show only live
+        // public results and leave all persisted feeds untouched.
+        if case .account = audience {
+            request.setValue(cookie?.requestHeaderValue, forHTTPHeaderField: "Cookie")
+        }
         let loader = LobstersPageLoader(session: session, storedCredentialPolicy: .never)
         let result: ParsedStoryList
         do {
@@ -110,7 +117,7 @@ struct WidgetCache {
     }
 
     func load() -> [NewestStory]? {
-        guard let data = defaults?.data(forKey: key),
+        guard audience != .unverified, let data = defaults?.data(forKey: key),
               let record = try? JSONDecoder().decode(Record.self, from: data),
               record.audience == audience, isCurrent else { return nil }
         return record.stories
@@ -119,7 +126,7 @@ struct WidgetCache {
     // Serialize index updates from overlapping timeline refreshes.
     @MainActor
     func save(_ stories: [NewestStory]) {
-        guard let defaults, let audience else { return }
+        guard let defaults, let audience, audience != .unverified else { return }
         let record = Record(audience: audience, stories: Array(stories.prefix(Self.storyLimit)))
         guard let data = try? JSONEncoder().encode(record), isCurrent else { return }
         defaults.set(data, forKey: key)
