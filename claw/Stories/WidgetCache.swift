@@ -11,6 +11,33 @@ struct WidgetCache {
     private static let tagIndex = "widget-tag-selections-v3"
     private static let tagPrefix = "tags-widget-stories-v3-"
 
+    private enum Audience: Codable, Equatable {
+        case anonymous
+        case account(String)
+
+        init?(cookie: StoredLobstersCookie?) {
+            guard let cookie else {
+                self = .anonymous
+                return
+            }
+            // Legacy cookies have no verified owner. Never treat one as anonymous.
+            guard let username = cookie.username, !username.isEmpty else { return nil }
+            self = .account(username)
+        }
+    }
+
+    // Keep the owner and stories in one write. Old unscoped arrays fail decoding.
+    private struct Record: Codable {
+        let audience: Audience
+        let stories: [NewestStory]
+    }
+
+    private let audience: Audience?
+    private let usesConfiguredServer: Bool
+    private let tags: [String]
+    private let baseURL: URL
+    private let credentialStore: LobstersCredentialStore
+    private let policy: LobstersStoredCredentialPolicy
     private let defaults: UserDefaults?
     private let key: String
     private let feed: WidgetFeed
@@ -18,11 +45,20 @@ struct WidgetCache {
     init(
         feed: WidgetFeed,
         tags: [String] = [],
-        baseURL: URL = APIConfiguration.shared.baseURL,
+        baseURL fixedURL: URL? = nil,
+        credentialStore: LobstersCredentialStore = LobstersCredentialStore(),
+        policy: LobstersStoredCredentialPolicy = .verifiedEntitlement,
         defaults: UserDefaults? = UserDefaults(suiteName: "group.com.twodayslate.claw")
     ) {
         self.defaults = defaults
         self.feed = feed
+        let baseURL = fixedURL ?? APIConfiguration.shared.baseURL
+        self.baseURL = baseURL
+        self.credentialStore = credentialStore
+        self.policy = policy
+        self.tags = tags
+        usesConfiguredServer = fixedURL == nil
+        audience = try? Audience(cookie: policy.cookie(for: baseURL, in: credentialStore))
         var origin = URLComponents()
         origin.scheme = baseURL.scheme
         origin.host = baseURL.host
@@ -31,16 +67,61 @@ struct WidgetCache {
         key = "\(feed.rawValue)-widget-stories-v3-\(origin.string ?? baseURL.absoluteString)\(suffix)"
     }
 
+    private var isCurrent: Bool {
+        guard let audience, !usesConfiguredServer || APIConfiguration.shared.baseURL == baseURL else {
+            return false
+        }
+        return (try? Audience(cookie: policy.cookie(for: baseURL, in: credentialStore))) == audience
+    }
+
+    @MainActor
+    func refresh(session: URLSession? = nil) async throws -> ParsedStoryList {
+        let api = APIConfiguration.shared
+        let url: URL
+        switch feed {
+        case .hottest: url = api.hottestWebpageURL()
+        case .newest: url = api.newestWebpageURL()
+        case .tags: url = api.tagStoryWebpageURL(tags: tags)
+        }
+
+        // Bind the request to the exact credential we checked. The loader must
+        // not pick up another account while preparing an anonymous request.
+        guard let audience, api.baseURL == baseURL,
+              url.scheme == baseURL.scheme, url.host == baseURL.host, url.port == baseURL.port
+        else { throw CancellationError() }
+        let cookie = try policy.cookie(for: url, in: credentialStore)
+        guard Audience(cookie: cookie) == audience else { throw CancellationError() }
+        var request = URLRequest(url: url)
+        request.setValue(cookie?.requestHeaderValue, forHTTPHeaderField: "Cookie")
+        let loader = LobstersPageLoader(session: session, storedCredentialPolicy: .never)
+        let result: ParsedStoryList
+        do {
+            let page = try await loader.load(request)
+            result = try await StoryListHTMLParser.parseOffMain(page.html, pageURL: page.response.url ?? url)
+        } catch LobstersPageLoaderError.unsuccessfulStatusCode(404) where feed == .tags {
+            // A saved tag may not exist on the selected Debug server.
+            result = ParsedStoryList(stories: [], skippedStoryCount: 0)
+        }
+        if result.skippedStoryCount == 0 {
+            save(result.stories)
+        }
+        guard isCurrent else { throw CancellationError() }
+        return result
+    }
+
     func load() -> [NewestStory]? {
-        guard let data = defaults?.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode([NewestStory].self, from: data)
+        guard let data = defaults?.data(forKey: key),
+              let record = try? JSONDecoder().decode(Record.self, from: data),
+              record.audience == audience, isCurrent else { return nil }
+        return record.stories
     }
 
     // Serialize index updates from overlapping timeline refreshes.
     @MainActor
     func save(_ stories: [NewestStory]) {
-        guard let defaults,
-              let data = try? JSONEncoder().encode(Array(stories.prefix(Self.storyLimit))) else { return }
+        guard let defaults, let audience else { return }
+        let record = Record(audience: audience, stories: Array(stories.prefix(Self.storyLimit)))
+        guard let data = try? JSONEncoder().encode(record), isCurrent else { return }
         defaults.set(data, forKey: key)
         guard feed == .tags else { return }
 

@@ -762,6 +762,108 @@ private final class PendingWebpageURLProtocol: URLProtocol {
 
 extension WebpageFetcherTests {
     @MainActor
+    func testWidgetCacheIsolatesAccountsAndRejectsLateWrites() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        config.httpCookieStorage = nil
+        let session = URLSession(configuration: config)
+        defer {
+            WebpageURLProtocol.requestHandler = nil
+            session.invalidateAndCancel()
+        }
+        let suite = "claw.tests.widgets.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = LobstersCredentialStore(service: suite, accessGroup: nil)
+        let server = APIConfiguration.shared.baseURL
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? store.deleteCookie(for: server)
+        }
+        func signIn(_ username: String?) throws {
+            let cookie = try XCTUnwrap(HTTPCookie(properties: [
+                .name: LobstersCredentialStore.cookieName, .value: UUID().uuidString,
+                .domain: server.host!, .path: "/"
+            ]))
+            try store.saveCookie(cookie, for: server, username: username)
+        }
+
+        for feed in [WidgetFeed.hottest, .newest, .tags] {
+            let tags = feed == .tags ? ["swift"] : []
+            func cache(_ policy: LobstersStoredCredentialPolicy = .always) -> WidgetCache {
+                WidgetCache(feed: feed, tags: tags, credentialStore: store, policy: policy, defaults: defaults)
+            }
+            let suffix = tags.isEmpty ? "" : "-swift"
+            let key = "\(feed.rawValue)-widget-stories-v3-\(server.absoluteString)\(suffix)"
+            defaults.set(try JSONEncoder().encode([NewestStory.placeholder]), forKey: key)
+            XCTAssertNil(cache().load(), "Legacy entries have no owner")
+            try signIn("alice")
+            let alice = cache()
+            alice.save([.placeholder])
+            try signIn("alice")
+            XCTAssertEqual(cache().load(), [.placeholder], "Cookie rotation preserves offline fallback")
+            XCTAssertNil(cache(.never).load())
+
+            let expectedCookie = try XCTUnwrap(store.loadCookie(for: server))
+            WebpageURLProtocol.requestHandler = { request in
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), expectedCookie.requestHeaderValue)
+                try signIn("bob")
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, Data("<ol class='stories'></ol>".utf8))
+            }
+            do {
+                _ = try await alice.refresh(session: session)
+                XCTFail("A response for the previous account must not reach the timeline")
+            } catch is CancellationError {}
+            XCTAssertNil(alice.load())
+            XCTAssertNil(cache().load())
+            let bob = cache()
+            bob.save([])
+            alice.save([.placeholder])
+            XCTAssertEqual(cache().load(), [])
+
+            try store.deleteCookie(for: server)
+            XCTAssertNil(bob.load())
+            XCTAssertNil(cache().load())
+            cache().save([.placeholder])
+            bob.save([])
+            XCTAssertEqual(cache().load(), [.placeholder])
+
+            try signIn(nil)
+            XCTAssertNil(cache().load(), "An unverified cookie is not anonymous")
+            cache().save([])
+            try store.deleteCookie(for: server)
+            XCTAssertEqual(cache().load(), [.placeholder])
+        }
+    }
+
+    @MainActor
+    func testLocalWidgetRefresh() async throws {
+        guard ["localhost", "127.0.0.1"].contains(APIConfiguration.shared.baseURL.host) else {
+            throw XCTSkip("Widget integration requires the local Lobsters server")
+        }
+        let suite = "claw.tests.widgets.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var tags = [String]()
+        for feed in [WidgetFeed.hottest, .newest, .tags] {
+            let cache = WidgetCache(feed: feed, tags: tags, policy: .never, defaults: defaults)
+            let result: ParsedStoryList
+            do {
+                result = try await cache.refresh()
+            } catch let error as URLError where error.code == .cannotConnectToHost {
+                throw XCTSkip("The disposable local Lobsters server is not running.")
+            }
+            XCTAssertFalse(result.stories.isEmpty)
+            XCTAssertEqual(result.skippedStoryCount, 0)
+            XCTAssertEqual(cache.load(), Array(result.stories.prefix(10)))
+            if feed == .newest {
+                tags = [try XCTUnwrap(result.stories.first?.tags.first)]
+            }
+        }
+    }
+
+    @MainActor
     func testWidgetCacheBoundsTagSelectionsByLastSuccessfulSave() throws {
         let suite = "claw.tests.widgets.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
