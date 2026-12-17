@@ -4,6 +4,7 @@
 //
 
 import XCTest
+import Security
 import WebKit
 import StoreKitTest
 import StoreKit
@@ -844,6 +845,54 @@ extension WebpageFetcherTests {
             try store.deleteCookie(for: server)
             XCTAssertEqual(cache().load(), [.placeholder])
         }
+    }
+
+    @MainActor
+    func testVerifiedLegacySessionPreservesWidgetFallbackThroughRenewal() throws {
+        let server = try XCTUnwrap(URL(string: "http://localhost:3093"))
+        let suite = "claw.tests.widgets.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = LobstersCredentialStore(service: suite, accessGroup: nil)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? store.deleteCookie(for: server)
+        }
+
+        // Before session IDs, verified Keychain entries contained only the
+        // cookie and username. The widget can run before the upgraded app.
+        let legacy = """
+        {"name":"lobster_trap","value":"old","domain":"localhost","path":"/",
+         "isSecure":false,"isHTTPOnly":true,"username":"alice"}
+        """
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: suite,
+            kSecAttrAccount as String: "localhost:3093",
+            kSecValueData as String: Data(legacy.utf8)
+        ]
+        XCTAssertEqual(SecItemAdd(query as CFDictionary, nil), errSecSuccess)
+        XCTAssertEqual(try store.loadCookie(for: server)?.username, "alice")
+
+        func caches() -> [WidgetCache] {
+            [WidgetFeed.hottest, .newest, .tags].map { feed in
+                WidgetCache(feed: feed, tags: feed == .tags ? ["swift"] : [], baseURL: server,
+                            credentialStore: store, policy: .always, defaults: defaults)
+            }
+        }
+        let original = caches()
+        for cache in original { cache.save([.placeholder]) }
+        let renewed = try XCTUnwrap(HTTPCookie(properties: [
+            .name: LobstersCredentialStore.cookieName, .value: "renewed",
+            .domain: "localhost", .path: "/"
+        ]))
+        try store.saveCookie(renewed, for: server, username: "alice")
+        XCTAssertEqual(try store.loadCookie(for: server)?.value, "renewed")
+        for cache in caches() { XCTAssertEqual(cache.load(), [.placeholder]) }
+
+        try store.deleteCookie(for: server)
+        try store.saveCookie(renewed, for: server, username: "alice")
+        for cache in original { cache.save([]) }
+        for cache in caches() { XCTAssertNil(cache.load()) }
     }
 
     @MainActor

@@ -58,8 +58,7 @@ struct StoredLobstersCookie: Codable, Equatable {
     let isHTTPOnly: Bool
     // Saved only after the server confirms which account owns this cookie.
     let username: String?
-    // A local identifier, independent of the server's cookie. Older Keychain
-    // records decode without it and acquire one on their next verified save.
+    // Legacy logins keep their nil identifier until the session ends.
     fileprivate(set) var sessionID: UUID?
 
     init?(_ cookie: HTTPCookie, for url: URL, username: String? = nil) {
@@ -168,9 +167,8 @@ struct LobstersCredentialStore: Sendable {
         // Cookie renewal keeps the current login. Deletion or a different
         // verified owner starts a new session even if a username returns.
         if let username, !username.isEmpty {
-            let previous = try loadCookie(for: url)
-            if previous?.username == username, let sessionID = previous?.sessionID {
-                storedCookie.sessionID = sessionID
+            if let previous = try loadCookie(for: url), previous.username == username {
+                storedCookie.sessionID = previous.sessionID
             } else {
                 storedCookie.sessionID = UUID()
             }
