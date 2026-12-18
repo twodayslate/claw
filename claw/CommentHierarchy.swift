@@ -61,6 +61,7 @@ public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: V
     var rootDepth: Int = 0
     var composerContent: ((CommentComposerMode) -> CommentComposerView)? = nil
     var willPresentComposer: () -> Void = {}
+    var continuationContent: ((String) -> AnyView)? = nil
     @State private var commentComposer: CommentComposerMode?
     @State private var sharedComment: Comment?
     @State private var expansion = CommentExpansionState()
@@ -76,7 +77,7 @@ public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: V
                     highlighted: row.id == highlightedCommentID,
                     isExpanded: $expansion[expanded: row.id], sharedComment: $sharedComment,
                     commentComposer: $commentComposer, composerContent: composerContent,
-                    willPresentComposer: willPresentComposer)
+                    willPresentComposer: willPresentComposer, continuationContent: continuationContent)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -125,6 +126,7 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
     @Binding var commentComposer: CommentComposerMode?
     var composerContent: ((CommentComposerMode) -> CommentComposerView)?
     var willPresentComposer: () -> Void
+    var continuationContent: ((String) -> AnyView)?
     @Environment(Settings.self) private var settings
 
     var body: some View {
@@ -151,9 +153,11 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
                     .padding([.leading, .bottom])
                 if let parent = row.continuation {
                     SGNavigationLink(
-                        destination: CommentThreadView(parent: parent, parentDepth: row.commentDepth,
-                            header: header, rowContent: rowContent, composerContent: composerContent,
-                            willPresentComposer: willPresentComposer),
+                        destination: continuationContent?(parent.id) ?? AnyView(
+                            CommentThreadView(parent: parent, parentDepth: row.commentDepth,
+                                header: header, rowContent: rowContent, composerContent: composerContent,
+                                willPresentComposer: willPresentComposer)
+                        ),
                         presentation: .button
                     ) {
                         ThreadContinuationLabel(commentCount: parent.descendantCount)

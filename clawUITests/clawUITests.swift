@@ -219,6 +219,60 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(renderedText("Discussion for Keeping your place as the window changes.", in: app).waitForExistence(timeout: 30))
     }
 
+    func testContinuedThreadUpdatesAfterVoting() throws {
+        try requireSplitNavigationFixture()
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        selectTab("Hottest", in: app)
+        let row = app.staticTexts["story-row-split3"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        let title = app.staticTexts["story-title-split3"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        XCTAssertTrue(renderedText("Continued discussion depth 0.", in: app).waitForExistence(timeout: 30))
+
+        let expectsSplit = ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1"
+        let detailScroll = try XCTUnwrap(app.scrollViews.allElementsBoundByIndex.first {
+            !expectsSplit || $0.frame.minX > row.frame.maxX
+        })
+        let continuation = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'continue-thread-sdep'"
+        )).firstMatch
+        for _ in 0..<20 {
+            if continuation.exists && continuation.isHittable { break }
+            detailScroll.swipeUp()
+        }
+        XCTAssertTrue(continuation.isHittable)
+        let commentID = String(continuation.identifier.dropFirst("continue-thread-".count))
+        continuation.tap()
+        XCTAssertTrue(app.navigationBars["Thread"].waitForExistence(timeout: 10))
+
+        let vote = app.buttons["comment-vote-\(commentID)"].firstMatch
+        XCTAssertTrue(vote.waitForExistence(timeout: 10))
+        let originalLabel = vote.label
+        XCTAssertTrue(["Upvote comment", "Remove comment upvote"].contains(originalLabel))
+        let changedLabel = originalLabel == "Upvote comment" ? "Remove comment upvote" : "Upvote comment"
+        addScreenshot(named: "Continued thread before voting")
+        vote.tap()
+        let changed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@ AND enabled == true", changedLabel), object: vote
+        )
+        let result = XCTWaiter.wait(for: [changed], timeout: 30)
+        addScreenshot(named: "Continued thread after voting")
+        XCTAssertEqual(result, .completed, "The continued thread must reflect its updated vote.")
+
+        // Undo the action and verify the same row updates in both directions.
+        vote.tap()
+        let restored = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@ AND enabled == true", originalLabel), object: vote
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 30), .completed)
+        XCTAssertTrue(app.navigationBars["Thread"].exists)
+        addScreenshot(named: "Continued thread after undoing the vote")
+    }
+
     private func requireCompactRotation() throws {
         try XCTSkipIf(
             ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",

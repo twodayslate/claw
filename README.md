@@ -47,6 +47,9 @@ sidebar reselection with `TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1`.
 `testStorySelectionDismissesContinuedThreads` uses the fixture's long discussion
 to check both same-story reselection and switching to another sidebar story.
 Run it in iPad portrait or Duo book mode to expose the continuation boundary.
+`testContinuedThreadUpdatesAfterVoting` signs in to the local fixture, votes
+inside a continued thread, and undoes the vote while checking both updates.
+Run it on a narrow phone, iPad portrait, or Duo book mode with the same flags.
 The split view keeps the same navigation hierarchy while its columns collapse
 and expand.
 
