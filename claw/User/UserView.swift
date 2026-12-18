@@ -277,8 +277,10 @@ private struct UserProfileActionsMenu: View {
                 .accessibilityIdentifier("user-profile-sign-out")
             }
         } label: {
-            Label("Share Profile", systemImage: "square.and.arrow.up")
+            Label("Profile Actions", systemImage: "ellipsis")
         }
+        .labelStyle(.iconOnly)
+        .tint(.primary)
         .accessibilityIdentifier("user-profile-actions")
         .alert("Lobsters Error", isPresented: Binding(
             get: { signOutError != nil },
