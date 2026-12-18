@@ -70,7 +70,7 @@ class clawUITests: XCTestCase {
         assertAvoidsDivision(list: row, detail: loading)
         addScreenshot(named: "Loading discussion")
 
-        XCTAssertTrue(app.staticTexts["Discussion for Reading stories side by side."].waitForExistence(timeout: 60))
+        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 60))
         XCTAssertFalse(loading.exists)
         addScreenshot(named: "Loaded discussion")
     }
@@ -132,7 +132,7 @@ class clawUITests: XCTestCase {
             XCTAssertTrue(firstRow.waitForExistence(timeout: 30))
             firstRow.tap()
             XCTAssertTrue(firstDetail.waitForExistence(timeout: 20))
-            XCTAssertTrue(app.staticTexts["Discussion for \(firstTitle)."].waitForExistence(timeout: 60))
+            XCTAssertTrue(renderedText("Discussion for \(firstTitle).", in: app).waitForExistence(timeout: 60))
 
             if expectsSplit {
                 XCTAssertTrue(secondRow.isHittable, "The list must remain available beside the discussion.")
@@ -154,7 +154,7 @@ class clawUITests: XCTestCase {
             app.buttons["story-row-\(replacementID)"].tap()
             XCTAssertTrue(replacementDetail.waitForExistence(timeout: 20))
             if tab != "Newest" { XCTAssertFalse(firstDetail.exists) }
-            XCTAssertTrue(app.staticTexts["Discussion for \(replacementTitle)."].waitForExistence(timeout: 60))
+            XCTAssertTrue(renderedText("Discussion for \(replacementTitle).", in: app).waitForExistence(timeout: 60))
 
             if expectsSplit {
                 app.buttons["Hide Sidebar"].tap()
