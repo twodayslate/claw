@@ -41,6 +41,7 @@ For `testStorySelectionEmptyAndLoading`, also install
 `config/initializers/` and restart that server. Run with the same flags and
 `TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1`. The fixture delays the actual story
 response while the test checks the empty and loading detail states.
+Run delay-based checks serially against each disposable server instance.
 For a book-mode region check, pass `TEST_RUNNER_CLAW_UI_TEST_DIVISION_MIN_X`
 and `TEST_RUNNER_CLAW_UI_TEST_DIVISION_MAX_X` using the active division's
 system-reported global bounds for that simulator pose.
