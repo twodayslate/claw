@@ -71,6 +71,7 @@ struct StoryView: View {
     @State private var presentedError: Error?
     @State private var activeCommentActionID: String?
     @State private var commentComposer: CommentComposerMode?
+    @State private var commentDraft: String?
     @State private var commentPendingDeletion: Comment?
     
     @EnvironmentObject var urlToOpen: ObservableURL
@@ -114,6 +115,7 @@ struct StoryView: View {
                     }
                     if canAddComment {
                         Button {
+                            commentDraft = nil
                             commentComposer = .new
                         } label: {
                             Label("Add Comment", systemImage: "square.and.pencil")
@@ -331,7 +333,8 @@ struct StoryView: View {
                     }
                 }
             }, highlightedCommentID: focusedCommentID, rootDepth: focused?.depth ?? 0,
-                composerContent: canInteract ? { mode in makeCommentComposer(mode) } : nil)
+                composerContent: canInteract ? { mode in makeCommentComposer(mode) } : nil,
+                willPresentComposer: { commentDraft = nil })
             .padding(.bottom)
         }
     }
@@ -342,6 +345,7 @@ struct StoryView: View {
 
     private func makeCommentComposer(_ mode: CommentComposerMode) -> CommentComposerView {
         CommentComposerView(mode: mode, storyID: resolvedStoryID, commentsURL: resolvedStoryURL,
+            draft: $commentDraft,
             didSubmit: { try? await story.load() })
     }
 
@@ -383,11 +387,13 @@ struct StoryView: View {
         HStack(spacing: 16) {
             if comment.can_reply == true {
                 Button("Reply") {
+                    commentDraft = nil
                     composer.wrappedValue = .reply(comment)
                 }
             }
             if comment.can_edit == true {
                 Button("Edit") {
+                    commentDraft = nil
                     composer.wrappedValue = .edit(comment)
                 }
             }

@@ -39,6 +39,163 @@ class clawUITests: XCTestCase {
         return app
     }
 
+    func testCompactStorySelectionPreservesTagHistory() throws {
+        try requireSplitNavigationFixture()
+        try XCTSkipIf(
+            ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+            "Run this back-navigation check in a compact window."
+        )
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+
+        let tag = app.buttons["story-tag-split1-programming"].firstMatch
+        XCTAssertTrue(tag.waitForExistence(timeout: 30))
+        tag.tap()
+        let filteredFeed = app.navigationBars["programming"]
+        XCTAssertTrue(filteredFeed.waitForExistence(timeout: 10))
+        let row = app.staticTexts["story-row-split1"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.tap()
+        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 30))
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(filteredFeed.waitForExistence(timeout: 10), "Back must restore the originating tag feed.")
+        addScreenshot(named: "Back to the filtered story list")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Hottest"].waitForExistence(timeout: 10))
+    }
+
+    func testStoryDraftSurvivesSizeChanges() throws {
+        try requireSplitNavigationFixture()
+        try requireCompactRotation()
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        selectTab("Hottest", in: app)
+        let row = app.staticTexts["story-row-split1"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        let addComment = app.buttons["Add Comment"]
+        XCTAssertTrue(addComment.waitForExistence(timeout: 30))
+        addComment.tap()
+        let editor = app.textViews["Comment"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        let draft = "Unsent comment survives resizing"
+        editor.typeText(draft)
+
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            rotate(to: orientation, observing: editor)
+            XCTAssertTrue(editor.waitForExistence(timeout: 5), "Resizing must keep the composer open.")
+            XCTAssertTrue(editor.isHittable)
+            XCTAssertEqual(editor.value as? String, draft)
+            addScreenshot(named: "Draft retained in \(orientation == .portrait ? "portrait" : "landscape")")
+        }
+        app.buttons["Cancel"].tap()
+        addComment.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, "", "A new composer must not reopen a discarded draft.")
+        app.buttons["Cancel"].tap()
+    }
+
+    func testStoryProfileSurvivesSizeChanges() throws {
+        try requireSplitNavigationFixture()
+        try requireCompactRotation()
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        let row = app.staticTexts["story-row-split1"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 30))
+        let title = app.staticTexts["story-title-split1"].firstMatch
+        let detailMinimumX = title.frame.minX
+        let authors = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'"))
+        let author = try XCTUnwrap(authors.allElementsBoundByIndex.first {
+            $0.isHittable && $0.frame.minX >= detailMinimumX
+        })
+        author.tap()
+        let profile = app.descendants(matching: .any)["user-activity-picker"].firstMatch
+        XCTAssertTrue(profile.waitForExistence(timeout: 20))
+        let profileName = app.staticTexts["user-profile-name"]
+        XCTAssertTrue(profileName.waitForExistence(timeout: 30))
+
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            rotate(to: orientation, observing: profile)
+            XCTAssertTrue(profile.waitForExistence(timeout: 5), "Resizing must preserve the pushed profile.")
+            XCTAssertTrue(profileName.isHittable)
+            addScreenshot(named: "Profile retained in \(orientation == .portrait ? "portrait" : "landscape")")
+        }
+        // Duo moves the detail toolbar outside its navigation bar.
+        let back = app.buttons.matching(NSPredicate(
+            format: "identifier == 'BackButton' OR identifier == 'Back'"
+        )).firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+    }
+
+    func testReselectingStoryReturnsFromProfile() throws {
+        try requireSplitNavigationFixture()
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+            "Requires a sidebar beside the detail column."
+        )
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        let row = app.staticTexts["story-row-split1"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 30))
+        let title = app.staticTexts["story-title-split1"].firstMatch
+        let detailMinimumX = title.frame.minX
+        let authors = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'"))
+        let author = try XCTUnwrap(authors.allElementsBoundByIndex.first {
+            $0.isHittable && $0.frame.minX >= detailMinimumX
+        })
+        author.tap()
+        let profileName = app.staticTexts["user-profile-name"]
+        XCTAssertTrue(profileName.waitForExistence(timeout: 30))
+        // The profile's activity list contains the same story identifiers.
+        let sidebarRow = try XCTUnwrap(app.staticTexts.matching(identifier: "story-row-split1")
+            .allElementsBoundByIndex.first { $0.isHittable && $0.frame.maxX < detailMinimumX })
+        sidebarRow.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertFalse(profileName.exists)
+        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 30))
+    }
+
+    private func requireCompactRotation() throws {
+        try XCTSkipIf(
+            ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+            "Run rotation checks on a narrow phone; verify Duo size changes by folding its displays."
+        )
+    }
+
+    private func requireSplitNavigationFixture() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["RUN_SPLIT_NAVIGATION_UI_TESTS"] == "1",
+            "Requires the disposable split navigation fixture."
+        )
+        _ = try localBaseURL()
+    }
+
+    private func rotate(to orientation: UIDeviceOrientation, observing content: XCUIElement) {
+        // The Duo's application frame can describe its inactive display.
+        // Observe the visible content that actually moves between layouts.
+        let previousSize = content.frame.size
+        XCUIDevice.shared.orientation = orientation
+        let changedSize = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                !content.exists || content.frame.size != previousSize
+            }, object: content
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [changedSize], timeout: 10), .completed)
+    }
+
     func testStorySelectionEmptyAndLoading() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["RUN_SPLIT_NAVIGATION_UI_TESTS"] == "1"

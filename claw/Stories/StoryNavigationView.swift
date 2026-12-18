@@ -2,6 +2,15 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var storySelection: Binding<NewestStory?>? = nil
+    @Entry var storyDetailPush: ((AnyView) -> Void)? = nil
+}
+
+private struct StoryDetailDestination: Hashable {
+    let id = UUID()
+    let content: AnyView
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
 /// Each feed owns its selection so changing tabs or folding the device keeps
@@ -9,28 +18,20 @@ extension EnvironmentValues {
 struct StoryNavigationView<Content: View>: View {
     let content: Content
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedStory: NewestStory?
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .sidebar
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var detailPresentationID = UUID()
-    @State private var showsCompactStory = false
+    @State private var detailPath: [StoryDetailDestination] = []
 
     var body: some View {
         GeometryReader { geometry in
-            // Use the window's available width for cover displays and narrow windows.
-            if geometry.size.width < 700 {
-                NavigationStack {
-                    sidebar
-                        .navigationDestination(isPresented: $showsCompactStory) {
-                            detail
-                                .id(detailPresentationID)
-                                .environment(\.storySelection, nil)
-                        }
-                }
-                .environment(\.storySelection, selection)
-            } else {
-                splitView
-            }
+            // Collapse the same split view on cover displays and narrow windows.
+            // Replacing its hierarchy here would discard navigation and drafts.
+            splitView
+                .environment(\.horizontalSizeClass,
+                             geometry.size.width < 700 ? .compact : horizontalSizeClass)
         }
     }
 
@@ -40,9 +41,9 @@ struct StoryNavigationView<Content: View>: View {
             set: { story in
                 selectedStory = story
                 // Selecting even the same row returns from any nested detail route.
+                detailPath.removeAll()
                 detailPresentationID = UUID()
                 preferredCompactColumn = .detail
-                showsCompactStory = true
             }
         )
     }
@@ -86,10 +87,16 @@ struct StoryNavigationView<Content: View>: View {
             }
             .environment(\.storySelection, selection)
         } detail: {
-            NavigationStack {
+            NavigationStack(path: $detailPath) {
                 detail
+                    .id(detailPresentationID)
+                    .navigationDestination(for: StoryDetailDestination.self) { destination in
+                        destination.content
+                    }
             }
-            .id(detailPresentationID)
+            .environment(\.storyDetailPush) { destination in
+                detailPath.append(StoryDetailDestination(content: destination))
+            }
             // Lists reached inside a discussion keep their normal push navigation.
             .environment(\.storySelection, nil)
         }

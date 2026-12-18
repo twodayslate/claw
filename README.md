@@ -35,6 +35,17 @@ on the cover display or a narrow phone. The test checks all three feeds,
 discussion replacement, comment-count navigation, tab selection retention,
 and rotation.
 Use a normally signed Debug simulator build so the shared keychain is available.
+`testCompactStorySelectionPreservesTagHistory` checks that Back restores a
+filtered feed on narrow screens. `testStoryDraftSurvivesSizeChanges` and
+`testStoryProfileSurvivesSizeChanges` check both rotation directions without
+discarding an unfinished comment or a pushed profile. Run these rotation checks
+on a narrow phone with the same local fixture flags and
+`TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=0`. Verify the same states on Duo by
+folding between book, flat, and cover displays; rotation alone may leave its
+book-mode window unchanged. `testReselectingStoryReturnsFromProfile` checks
+sidebar reselection with `TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1`.
+The split view keeps the same navigation hierarchy while its columns collapse
+and expand.
 
 For `testStorySelectionEmptyAndLoading`, also install
 `.ci/lobsters-split-navigation-fixture.rb` in the disposable server's

@@ -60,6 +60,7 @@ public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: V
     var highlightedCommentID: String? = nil
     var rootDepth: Int = 0
     var composerContent: ((CommentComposerMode) -> CommentComposerView)? = nil
+    var willPresentComposer: () -> Void = {}
     @State private var commentComposer: CommentComposerMode?
     @State private var sharedComment: Comment?
     @State private var expansion = CommentExpansionState()
@@ -74,7 +75,8 @@ public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: V
                 CommentThreadRowView(row: row, header: header, rowContent: rowContent,
                     highlighted: row.id == highlightedCommentID,
                     isExpanded: $expansion[expanded: row.id], sharedComment: $sharedComment,
-                    commentComposer: $commentComposer, composerContent: composerContent)
+                    commentComposer: $commentComposer, composerContent: composerContent,
+                    willPresentComposer: willPresentComposer)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -99,11 +101,13 @@ private struct CommentThreadView<RowContent, HeaderContent>: View where RowConte
     let header: (Comment) -> HeaderContent
     let rowContent: (Comment, Binding<CommentComposerMode?>) -> RowContent
     var composerContent: ((CommentComposerMode) -> CommentComposerView)? = nil
+    var willPresentComposer: () -> Void = {}
 
     var body: some View {
         ScrollView {
             HierarchyList(data: [parent], header: header, rowContent: rowContent,
-                rootDepth: parentDepth, composerContent: composerContent)
+                rootDepth: parentDepth, composerContent: composerContent,
+                willPresentComposer: willPresentComposer)
                 .padding(.bottom)
         }
         .navigationTitle("Thread")
@@ -120,6 +124,7 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
     @Binding var sharedComment: Comment?
     @Binding var commentComposer: CommentComposerMode?
     var composerContent: ((CommentComposerMode) -> CommentComposerView)?
+    var willPresentComposer: () -> Void
     @Environment(Settings.self) private var settings
 
     var body: some View {
@@ -147,7 +152,8 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
                 if let parent = row.continuation {
                     NavigationLink {
                         CommentThreadView(parent: parent, parentDepth: row.commentDepth,
-                            header: header, rowContent: rowContent, composerContent: composerContent)
+                            header: header, rowContent: rowContent, composerContent: composerContent,
+                            willPresentComposer: willPresentComposer)
                     } label: {
                         ThreadContinuationLabel(commentCount: parent.descendantCount)
                     }
@@ -173,6 +179,7 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
         .contextMenu {
             if composerContent != nil, row.comment.can_reply == true {
                 Button {
+                    willPresentComposer()
                     commentComposer = .reply(row.comment)
                 } label: {
                     Label("Reply", systemImage: "arrowshape.turn.up.left")
