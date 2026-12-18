@@ -367,6 +367,40 @@ class clawUITests: XCTestCase {
         wait(for: [completed], timeout: 30)
     }
 
+    func testStorySelectionHighlightMatchesLayout() throws {
+        try requireSplitNavigationFixture()
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        let expectsSplit = ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1"
+        if expectsSplit {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+        let row = app.staticTexts["story-row-split1"].firstMatch
+        let otherRow = app.staticTexts["story-row-split2"].firstMatch
+        let detail = app.staticTexts["story-title-split1"].firstMatch
+        for tab in ["Hottest", "Newest", "Tags"] {
+            app.launch()
+            selectTab(tab, in: app)
+            XCTAssertTrue(app.scrollViews.firstMatch.waitForExistence(timeout: 30))
+            scroll(app.scrollViews.firstMatch, untilHittable: row)
+            XCTAssertTrue(row.exists)
+            row.tap()
+            XCTAssertTrue(detail.waitForExistence(timeout: 20))
+            XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 30))
+            if expectsSplit {
+                XCTAssertTrue(row.isHittable)
+                XCTAssertGreaterThan(detail.frame.minX, row.frame.maxX)
+            } else {
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+                XCTAssertTrue(row.waitForExistence(timeout: 5))
+            }
+            XCTAssertEqual(row.isSelected, expectsSplit)
+            XCTAssertFalse(otherRow.isSelected)
+            addScreenshot(named: "Story selection - \(tab)")
+            app.terminate()
+        }
+    }
+
     func testStoryListSelectionAcrossTabsAndSizes() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["RUN_SPLIT_NAVIGATION_UI_TESTS"] == "1",

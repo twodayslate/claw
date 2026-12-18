@@ -2,6 +2,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var storySelection: Binding<NewestStory?>? = nil
+    @Entry var highlightsStorySelection = false
     @Entry var storyDetailPush: ((AnyView) -> Void)? = nil
 }
 
@@ -27,11 +28,13 @@ struct StoryNavigationView<Content: View>: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let sizeClass: UserInterfaceSizeClass? = geometry.size.width < 700 ? .compact : horizontalSizeClass
             // Collapse the same split view on cover displays and narrow windows.
             // Replacing its hierarchy here would discard navigation and drafts.
             splitView
-                .environment(\.horizontalSizeClass,
-                             geometry.size.width < 700 ? .compact : horizontalSizeClass)
+                .environment(\.horizontalSizeClass, sizeClass)
+                // A narrow sidebar can be compact even while both columns are visible.
+                .environment(\.highlightsStorySelection, sizeClass == .regular)
         }
     }
 

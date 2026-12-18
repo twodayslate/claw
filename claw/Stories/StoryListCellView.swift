@@ -19,6 +19,7 @@ struct StoryListCellView: View {
     var story: NewestStory
     @Environment(Settings.self) var settings
     @Environment(\.storySelection) private var storySelection
+    @Environment(\.highlightsStorySelection) private var highlightsStorySelection
     
     @State var activeSheet: ActiveSheet?
     @State var backgroundColorState = Color(UIColor.systemBackground)
@@ -26,7 +27,7 @@ struct StoryListCellView: View {
     @State var navigationLinkActive = false
 
     private var isSelected: Bool {
-        storySelection?.wrappedValue?.short_id == story.short_id
+        highlightsStorySelection && storySelection?.wrappedValue?.short_id == story.short_id
     }
     
     var body: some View {
