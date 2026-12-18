@@ -168,6 +168,57 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 30))
     }
 
+    func testStorySelectionDismissesContinuedThreads() throws {
+        try requireSplitNavigationFixture()
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+            "Requires a sidebar beside the detail column."
+        )
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        let originalRow = app.staticTexts["story-row-split3"].firstMatch
+        XCTAssertTrue(originalRow.waitForExistence(timeout: 30))
+        originalRow.tap()
+        let originalTitle = app.staticTexts["story-title-split3"].firstMatch
+        XCTAssertTrue(originalTitle.waitForExistence(timeout: 20))
+        XCTAssertTrue(renderedText("Continued discussion depth 0.", in: app).waitForExistence(timeout: 30))
+        let detailMinimumX = originalTitle.frame.minX
+        let sidebarMaximumX = originalRow.frame.maxX
+
+        for storyID in ["split3", "split2"] {
+            let continuations = app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH 'continue-thread-sdep'"
+            ))
+            let detailScroll = try XCTUnwrap(app.scrollViews.allElementsBoundByIndex.first {
+                $0.frame.minX > sidebarMaximumX && $0.frame.maxX > detailMinimumX
+            })
+            var continuation: XCUIElement?
+            for _ in 0..<20 {
+                continuation = continuations.allElementsBoundByIndex.first {
+                    $0.isHittable && $0.frame.minX >= detailMinimumX
+                }
+                if continuation != nil { break }
+                detailScroll.swipeUp()
+            }
+            try XCTUnwrap(continuation, "Could not reveal the continued thread").tap()
+            XCTAssertTrue(app.navigationBars["Thread"].waitForExistence(timeout: 10))
+            addScreenshot(named: "Continued thread before selecting \(storyID)")
+
+            let row = try XCTUnwrap(app.staticTexts.matching(identifier: "story-row-\(storyID)")
+                .allElementsBoundByIndex.first { $0.isHittable && $0.frame.maxX < detailMinimumX })
+            row.tap()
+            // Capture the settled mismatch on an unfixed build as well.
+            let title = app.staticTexts["story-title-\(storyID)"].firstMatch
+            let returned = title.waitForExistence(timeout: 10)
+            addScreenshot(named: "Discussion after selecting \(storyID)")
+            XCTAssertTrue(returned, "Story selection must dismiss a continued thread, including when reselecting the same story.")
+            XCTAssertTrue(title.isHittable)
+            XCTAssertFalse(app.navigationBars["Thread"].exists)
+        }
+        XCTAssertTrue(renderedText("Discussion for Keeping your place as the window changes.", in: app).waitForExistence(timeout: 30))
+    }
+
     private func requireCompactRotation() throws {
         try XCTSkipIf(
             ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",

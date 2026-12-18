@@ -150,11 +150,12 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
                 rowContent(row.comment, $commentComposer)
                     .padding([.leading, .bottom])
                 if let parent = row.continuation {
-                    NavigationLink {
-                        CommentThreadView(parent: parent, parentDepth: row.commentDepth,
+                    SGNavigationLink(
+                        destination: CommentThreadView(parent: parent, parentDepth: row.commentDepth,
                             header: header, rowContent: rowContent, composerContent: composerContent,
-                            willPresentComposer: willPresentComposer)
-                    } label: {
+                            willPresentComposer: willPresentComposer),
+                        presentation: .button
+                    ) {
                         ThreadContinuationLabel(commentCount: parent.descendantCount)
                     }
                     .buttonStyle(.bordered)

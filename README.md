@@ -44,6 +44,9 @@ on a narrow phone with the same local fixture flags and
 folding between book, flat, and cover displays; rotation alone may leave its
 book-mode window unchanged. `testReselectingStoryReturnsFromProfile` checks
 sidebar reselection with `TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1`.
+`testStorySelectionDismissesContinuedThreads` uses the fixture's long discussion
+to check both same-story reselection and switching to another sidebar story.
+Run it in iPad portrait or Duo book mode to expose the continuation boundary.
 The split view keeps the same navigation hierarchy while its columns collapse
 and expand.
 
