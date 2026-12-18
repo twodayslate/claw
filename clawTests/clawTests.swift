@@ -2451,6 +2451,44 @@ final class HTMLDocumentTests: XCTestCase {
         HTMLDocument.parse(html).attributedText(pageURL: page, fontSize: 17)
     }
 
+    func testRemovalNoticesAreSecondaryItalicWithoutChangingTheVisibleBody() throws {
+        for notice in [
+            "[Comment removed by moderator pushcx: http://localhost:3049/about]",
+            "[Comment removed by author]",
+            "[Comment from banned user removed]"
+        ] {
+            let result = render("""
+            <p><span class="na">\(notice)</span></p>
+            <p>Original comment <strong>visible to moderator</strong>.</p>
+            """)
+            XCTAssertEqual(result.string, notice + "\nOriginal comment visible to moderator.")
+            let noticeRange = (result.string as NSString).range(of: notice)
+            result.enumerateAttributes(in: noticeRange) { attributes, _, _ in
+                let font = attributes[.font] as? UIFont
+                XCTAssertTrue(font?.fontDescriptor.symbolicTraits.contains(.traitItalic) == true)
+                XCTAssertEqual(attributes[.foregroundColor] as? UIColor, .secondaryLabel)
+            }
+            let bodyIndex = (result.string as NSString).range(of: "Original comment").location
+            let bodyFont = try XCTUnwrap(result.attribute(.font, at: bodyIndex, effectiveRange: nil) as? UIFont)
+            XCTAssertFalse(bodyFont.fontDescriptor.symbolicTraits.contains(.traitItalic))
+            XCTAssertEqual(result.attribute(.foregroundColor, at: bodyIndex, effectiveRange: nil) as? UIColor, .label)
+            let boldIndex = (result.string as NSString).range(of: "visible to moderator").location
+            let boldFont = try XCTUnwrap(result.attribute(.font, at: boldIndex, effectiveRange: nil) as? UIFont)
+            XCTAssertTrue(boldFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+            XCTAssertFalse(boldFont.fontDescriptor.symbolicTraits.contains(.traitItalic))
+        }
+    }
+
+    func testOrdinarySpansAndQuotedRemovalTextKeepTheirNormalStyle() {
+        let result = render("<p><span>[Comment removed by author]</span> <span class='banana'>ordinary</span></p>")
+        XCTAssertEqual(result.string, "[Comment removed by author] ordinary")
+        result.enumerateAttributes(in: NSRange(location: 0, length: result.length)) { attributes, _, _ in
+            let font = attributes[.font] as? UIFont
+            XCTAssertFalse(font?.fontDescriptor.symbolicTraits.contains(.traitItalic) == true)
+            XCTAssertEqual(attributes[.foregroundColor] as? UIColor, .label)
+        }
+    }
+
     func testCommentBodyOnlyInterceptsActualLinkGlyphs() {
         let view = HTMLText.makeTextView()
         view.frame = CGRect(x: 0, y: 0, width: 300, height: 180)

@@ -19,6 +19,7 @@ final class HTMLDocument: Sendable {
     struct Style: Sendable {
         var bold = false
         var italic = false
+        var secondary = false
         var strike = false
         var code = false
         var href: String?
@@ -144,6 +145,10 @@ final class HTMLDocument: Sendable {
             case "script", "style", "template": return
             case "strong", "b": style.bold = true
             case "em", "i": style.italic = true
+            case "span" where element.hasClass("na"):
+                // Lobsters uses this class for comment-removal notices.
+                style.italic = true
+                style.secondary = true
             case "del", "strike", "s": style.strike = true
             case "code", "kbd", "samp": style.code = true
             case "a", "img":
