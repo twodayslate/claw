@@ -10,6 +10,7 @@ import SwiftData
 
 struct StoryCell: View {
     @Environment(Settings.self) var settings
+    @Environment(\.storySelection) private var storySelection
     
     var story: NewestStory
     
@@ -19,6 +20,7 @@ struct StoryCell: View {
         let contains = viewedItems.contains { element in
             element.short_id == story.short_id && element.isStory
         }
+        let isSelected = storySelection?.wrappedValue?.short_id == story.short_id
         ZStack(alignment: .trailing) {
             Spacer(minLength: 0)// ensure full width
             if !story.url.isEmpty {
@@ -36,7 +38,7 @@ struct StoryCell: View {
                 VStack(alignment: .leading) {
                     Text(story.title)
                         .font(style: .headline)
-                        .foregroundColor(Color.accentColor
+                        .foregroundColor(isSelected ? .primary : Color.accentColor
                         .opacity(contains ? 0.69 : 1.0))
                     if settings.layout > .compact {
                         Text(URL(string: story.url)?.host ?? "")
@@ -60,20 +62,39 @@ struct StoryCell: View {
                             Text(story.time_ago).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        SGNavigationLink(destination: StoryView(story), presentation: .inline) {
-                            if story.comment_count_is_unavailable == true {
-                                Text("Comments").foregroundColor(.secondary)
-                            } else if story.comment_count == 1 {
-                                Text("1 comment").foregroundColor(Color.secondary)
+                        Group {
+                            if let storySelection {
+                                Button {
+                                    storySelection.wrappedValue = story
+                                } label: {
+                                    commentCount
+                                }
+                                .buttonStyle(.plain)
                             } else {
-                                Text("\(story.comment_count) comments").foregroundColor(Color.secondary)
+                                SGNavigationLink(destination: StoryView(story), presentation: .inline) {
+                                    commentCount
+                                }
                             }
-                        }.fixedSize()
-                            .font(style: .subheadline)
+                        }
+                        .fixedSize()
+                        .font(style: .subheadline)
                     }
                 }
             }
         }.opacity(contains ? 0.9 : 1.0)
+    }
+
+    private var commentCount: some View {
+        Group {
+            if story.comment_count_is_unavailable == true {
+                Text("Comments")
+            } else if story.comment_count == 1 {
+                Text("1 comment")
+            } else {
+                Text("\(story.comment_count) comments")
+            }
+        }
+        .foregroundStyle(.secondary)
     }
 }
 

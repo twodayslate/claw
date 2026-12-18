@@ -39,6 +39,150 @@ class clawUITests: XCTestCase {
         return app
     }
 
+    func testStorySelectionEmptyAndLoading() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["RUN_SPLIT_NAVIGATION_UI_TESTS"] == "1"
+                && ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+            "Requires a wide display and the disposable split navigation fixture."
+        )
+        try setSplitNavigationDelay(seconds: 20)
+        defer { try? setSplitNavigationDelay(seconds: 0) }
+
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        let row = app.descendants(matching: .any)["story-row-split1"].firstMatch
+        let empty = app.descendants(matching: .any)["story-selection-empty"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        XCTAssertTrue(empty.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(empty.frame.minX, row.frame.maxX)
+        assertAvoidsDivision(list: row, detail: empty)
+        addScreenshot(named: "No story selected")
+
+        row.tap()
+        let title = app.descendants(matching: .any)["story-title-split1"].firstMatch
+        let loading = app.descendants(matching: .any)["story-comments-loading"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertTrue(loading.waitForExistence(timeout: 5))
+        XCTAssertFalse(empty.exists)
+        XCTAssertTrue(row.isHittable)
+        assertAvoidsDivision(list: row, detail: title)
+        assertAvoidsDivision(list: row, detail: loading)
+        addScreenshot(named: "Loading discussion")
+
+        XCTAssertTrue(app.staticTexts["Discussion for Reading stories side by side."].waitForExistence(timeout: 60))
+        XCTAssertFalse(loading.exists)
+        addScreenshot(named: "Loaded discussion")
+    }
+
+    private func assertAvoidsDivision(list: XCUIElement, detail: XCUIElement) {
+        let environment = ProcessInfo.processInfo.environment
+        guard let minimum = environment["CLAW_UI_TEST_DIVISION_MIN_X"].flatMap(Double.init),
+              let maximum = environment["CLAW_UI_TEST_DIVISION_MAX_X"].flatMap(Double.init) else { return }
+        XCTAssertLessThanOrEqual(list.frame.maxX, minimum + 1)
+        XCTAssertGreaterThanOrEqual(detail.frame.minX, maximum - 1)
+    }
+
+    private func addScreenshot(named name: String) {
+        let capture = XCTAttachment(screenshot: XCUIApplication().screenshot())
+        capture.name = name
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    private func setSplitNavigationDelay(seconds: Int) throws {
+        let url = try XCTUnwrap(URL(string: "/_claw_test/split_navigation_delay", relativeTo: localBaseURL()))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("seconds=\(seconds)".utf8)
+        let completed = expectation(description: "Set local story response delay")
+        URLSession.shared.dataTask(with: request) { _, response, error in
+            XCTAssertNil(error)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+            completed.fulfill()
+        }.resume()
+        wait(for: [completed], timeout: 30)
+    }
+
+    func testStoryListSelectionAcrossTabsAndSizes() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["RUN_SPLIT_NAVIGATION_UI_TESTS"] == "1",
+            "Requires the disposable split navigation fixture."
+        )
+        _ = try localBaseURL()
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        let expectsSplit = ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1"
+        // The Duo's inner display is landscape when the physical device reports portrait.
+        if expectsSplit && app.frame.width < app.frame.height {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+        let wideOrientation = XCUIDevice.shared.orientation
+        let firstTitle = "Reading stories side by side"
+        let secondTitle = "Keeping your place as the window changes"
+        let firstRow = app.descendants(matching: .any)["story-row-split1"].firstMatch
+        let secondRow = app.descendants(matching: .any)["story-row-split2"].firstMatch
+        let firstDetail = app.descendants(matching: .any)["story-title-split1"].firstMatch
+        let secondDetail = app.descendants(matching: .any)["story-title-split2"].firstMatch
+
+        for tab in ["Hottest", "Newest", "Tags"] {
+            selectTab(tab, in: app)
+            XCTAssertTrue(firstRow.waitForExistence(timeout: 30))
+            firstRow.tap()
+            XCTAssertTrue(firstDetail.waitForExistence(timeout: 20))
+            XCTAssertTrue(app.staticTexts["Discussion for \(firstTitle)."].waitForExistence(timeout: 60))
+
+            if expectsSplit {
+                XCTAssertTrue(secondRow.isHittable, "The list must remain available beside the discussion.")
+                XCTAssertGreaterThan(firstDetail.frame.minX, firstRow.frame.maxX)
+            } else {
+                let duoBack = app.buttons["BackButton"].firstMatch
+                let nativeBack = app.buttons["Back"].firstMatch
+                let back = duoBack.exists ? duoBack : (nativeBack.exists ? nativeBack : app.navigationBars.buttons.element(boundBy: 0))
+                XCTAssertTrue(back.isHittable)
+                back.tap()
+                XCTAssertTrue(secondRow.waitForExistence(timeout: 5))
+            }
+
+            // Comment-count taps must select the same detail column as title taps.
+            let replacementID = tab == "Newest" ? "split1" : "split2"
+            let replacementDetail = tab == "Newest" ? firstDetail : secondDetail
+            let replacementTitle = tab == "Newest" ? firstTitle : secondTitle
+            // SwiftUI propagates the row identifier to its comment-count button.
+            app.buttons["story-row-\(replacementID)"].tap()
+            XCTAssertTrue(replacementDetail.waitForExistence(timeout: 20))
+            if tab != "Newest" { XCTAssertFalse(firstDetail.exists) }
+            XCTAssertTrue(app.staticTexts["Discussion for \(replacementTitle)."].waitForExistence(timeout: 60))
+
+            if expectsSplit {
+                app.buttons["Hide Sidebar"].tap()
+                XCTAssertTrue(replacementDetail.waitForExistence(timeout: 5))
+                XCTAssertFalse(firstRow.isHittable)
+                app.buttons["Show Sidebar"].tap()
+                XCTAssertTrue(firstRow.isHittable)
+
+                XCUIDevice.shared.orientation = wideOrientation == .portrait ? .landscapeLeft : .portrait
+                XCTAssertTrue(replacementDetail.waitForExistence(timeout: 5))
+                XCUIDevice.shared.orientation = wideOrientation
+                XCTAssertTrue(replacementDetail.waitForExistence(timeout: 5))
+                XCTAssertTrue(firstRow.isHittable)
+            }
+
+            let capture = XCTAttachment(screenshot: app.screenshot())
+            capture.name = "Split navigation - \(tab)"
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
+
+        // Switching tabs must restore each tab's discussion.
+        selectTab("Hottest", in: app)
+        XCTAssertTrue(secondDetail.waitForExistence(timeout: 5))
+        selectTab("Newest", in: app)
+        XCTAssertTrue(firstDetail.waitForExistence(timeout: 5))
+    }
+
     func testOfflineBannerAcrossTabs() throws {
         let app = configuredApplication()
         app.launchArguments.append("--claw-ui-testing-offline")

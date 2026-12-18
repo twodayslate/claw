@@ -164,7 +164,11 @@ struct StoryView: View {
                                         }
                                     }.redacted(reason: .placeholder).disabled(true)
                                 }
-                            }.padding()
+                            }
+                            .padding()
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Loading comments")
+                            .accessibilityIdentifier("story-comments-loading")
                         } else {
                             HStack {
                                 Spacer()

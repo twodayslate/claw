@@ -6,6 +6,45 @@ Read trending tech, science, programming, and startup news from Lobsters (lobste
 
 ## Development
 
+### Adaptive story navigation
+
+Hottest, Newest, and Tags use a story list and discussion split view when space
+allows. The sidebar control hides the list for full-width reading. Narrow
+windows show one column with back navigation to the list. Each tab keeps its own
+selected story through tab switches and size changes.
+Book mode uses the system's fold regions: the list and discussion occupy
+separate regions. Flat mode restores the standard sidebar proportions.
+The discussion region shows a selection prompt until a story is chosen, then
+keeps the story header visible while comment placeholders load.
+
+To verify navigation against a disposable local server, seed
+`.ci/seed-split-navigation-fixture.rb` using the instance's Compose project name:
+
+```sh
+COMPOSE_PROJECT_NAME=claw-lobsters-<unique-id> \
+  docker compose run --rm -T app bin/rails runner - \
+  < /path/to/claw/.ci/seed-split-navigation-fixture.rb
+```
+
+Run `testStoryListSelectionAcrossTabsAndSizes` with
+`TEST_RUNNER_RUN_SPLIT_NAVIGATION_UI_TESTS=1` and
+`CLAW_UI_TEST_BASE_URL` passed as an `xcodebuild` setting with the loopback URL
+(so the scheme resolves it for both the runner and app). Set
+`TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1` on an unfolded Duo or iPad; use `0`
+on the cover display or a narrow phone. The test checks all three feeds,
+discussion replacement, comment-count navigation, tab selection retention,
+and rotation.
+Use a normally signed Debug simulator build so the shared keychain is available.
+
+For `testStorySelectionEmptyAndLoading`, also install
+`.ci/lobsters-split-navigation-fixture.rb` in the disposable server's
+`config/initializers/` and restart that server. Run with the same flags and
+`TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1`. The fixture delays the actual story
+response while the test checks the empty and loading detail states.
+For a book-mode region check, pass `TEST_RUNNER_CLAW_UI_TEST_DIVISION_MIN_X`
+and `TEST_RUNNER_CLAW_UI_TEST_DIVISION_MAX_X` using the active division's
+system-reported global bounds for that simulator pose.
+
 ### Local Development
 
 #### Docker
