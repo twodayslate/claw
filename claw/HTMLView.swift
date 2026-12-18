@@ -32,6 +32,7 @@ extension HTMLDocument {
         let result = NSMutableAttributedString()
         let body = UIFont.systemFont(ofSize: fontSize)
         let code = UIFont.monospacedSystemFont(ofSize: fontSize - 1, weight: .regular)
+        let bodyAttributes: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: UIColor.label]
         var markerWidths: [String: CGFloat] = [:]
         func markerWidth(_ marker: String) -> CGFloat {
             if let width = markerWidths[marker] { return width }
@@ -42,7 +43,7 @@ extension HTMLDocument {
         }
         for (index, block) in blocks.enumerated() where !block.runs.isEmpty || block.marker != nil {
             if result.length > 0 {
-                result.append(NSAttributedString(string: "\n", attributes: [.font: body]))
+                result.append(NSAttributedString(string: "\n", attributes: bodyAttributes))
             }
             let start = result.length
             let paragraph = NSMutableParagraphStyle()
@@ -54,7 +55,7 @@ extension HTMLDocument {
                 paragraph.firstLineHeadIndent -= markerWidth(marker)
                 paragraph.tabStops = [NSTextTab(textAlignment: .left, location: paragraph.headIndent)]
                 let prefix = block.runs.isEmpty ? marker : marker + "\t"
-                result.append(NSAttributedString(string: prefix, attributes: [.font: body]))
+                result.append(NSAttributedString(string: prefix, attributes: bodyAttributes))
             }
             for run in block.runs {
                 let style = run.style
@@ -65,7 +66,10 @@ extension HTMLDocument {
                 if style.bold || style.italic, let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
                     font = UIFont(descriptor: descriptor, size: font.pointSize)
                 }
-                var attributes: [NSAttributedString.Key: Any] = [.font: font]
+                var attributes: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: style.secondary ? UIColor.secondaryLabel : UIColor.label
+                ]
                 if style.strike { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                 if let href = style.href, let url = HTMLLink.destination(href, relativeTo: pageURL) {
                     attributes[.link] = url
@@ -102,7 +106,6 @@ extension HTMLDocument {
                 result.addAttribute(.codeBlock, value: true, range: range)
             }
         }
-        result.addAttribute(.foregroundColor, value: UIColor.label, range: NSRange(location: 0, length: result.length))
         return result
     }
 }
