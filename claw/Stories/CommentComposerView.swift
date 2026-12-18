@@ -34,9 +34,10 @@ struct CommentComposerView: View {
     let mode: CommentComposerMode
     let storyID: String
     let commentsURL: URL?
+    @Binding var draft: String?
     let didSubmit: () async -> Void
 
-    @State private var text = ""
+    private var text: String { draft ?? "" }
     @State private var isLoadingDraft = false
     @State private var isSubmitting = false
     @State private var error: Error?
@@ -52,7 +53,10 @@ struct CommentComposerView: View {
                     ProgressView("Loading comment…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    TextEditor(text: $text)
+                    TextEditor(text: Binding(
+                        get: { draft ?? "" },
+                        set: { draft = $0 }
+                    ))
                         .font(.body)
                         .scrollContentBackground(.hidden)
                         .padding(8)
@@ -65,7 +69,10 @@ struct CommentComposerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        draft = nil
+                        dismiss()
+                    }
                         .disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -95,17 +102,19 @@ struct CommentComposerView: View {
     }
 
     private func loadDraftIfNeeded() async {
-        guard case .edit(let comment) = mode, text.isEmpty else {
+        guard case .edit(let comment) = mode, draft == nil else {
             return
         }
         isLoadingDraft = true
         defer { isLoadingDraft = false }
         do {
-            text = try await session.commentDraft(
+            let loadedDraft = try await session.commentDraft(
                 commentID: comment.short_id,
                 storyID: storyID,
                 commentsURL: commentsURL
             )
+            guard !Task.isCancelled else { return }
+            draft = loadedDraft
         } catch {
             self.error = error
         }
@@ -141,6 +150,7 @@ struct CommentComposerView: View {
                     commentsURL: commentsURL
                 )
                 await didSubmit()
+                draft = nil
                 dismiss()
             } catch is CancellationError {
                 return

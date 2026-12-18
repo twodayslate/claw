@@ -45,20 +45,26 @@ struct NavigableTabViewItem<Content: View, TabItem: View>: View {
             $0 == tabSelection
         }).eraseToAnyPublisher()
 
-        NavigationView {
-                self.content.onReceive(didReselect) { _ in
-                    DispatchQueue.main.async {
-                        dismiss()
+        Group {
+            if tabSelection == .Settings {
+                NavigationView {
+                    self.content.onReceive(didReselect) { _ in
+                        DispatchQueue.main.async {
+                            dismiss()
+                        }
+                    }
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        OfflineStatusBanner()
                     }
                 }
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    OfflineStatusBanner()
-                }
+                .navigationViewStyle(StackNavigationViewStyle())
+            } else {
+                StoryNavigationView(content: content)
+            }
         }.tabItem {
             self.tabItem
         }
         .tag(tabSelection)
-        .navigationViewStyle(StackNavigationViewStyle())
         .environment(\.didReselect, didReselectThis)
     }
 }

@@ -71,6 +71,7 @@ struct StoryView: View {
     @State private var presentedError: Error?
     @State private var activeCommentActionID: String?
     @State private var commentComposer: CommentComposerMode?
+    @State private var commentDraft: String?
     @State private var commentPendingDeletion: Comment?
     
     @EnvironmentObject var urlToOpen: ObservableURL
@@ -114,6 +115,7 @@ struct StoryView: View {
                     }
                     if canAddComment {
                         Button {
+                            commentDraft = nil
                             commentComposer = .new
                         } label: {
                             Label("Add Comment", systemImage: "square.and.pencil")
@@ -164,7 +166,11 @@ struct StoryView: View {
                                         }
                                     }.redacted(reason: .placeholder).disabled(true)
                                 }
-                            }.padding()
+                            }
+                            .padding()
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Loading comments")
+                            .accessibilityIdentifier("story-comments-loading")
                         } else {
                             HStack {
                                 Spacer()
@@ -278,58 +284,72 @@ struct StoryView: View {
             ContentUnavailableView("Comment unavailable", systemImage: "bubble.left",
                                    description: Text("This comment could not be found in the discussion."))
         } else {
-            HierarchyList(data: focused.map { [$0.thread] } ?? roots, header: { comment in
-                HStack(alignment: .center, spacing: 8) {
-                    if !comment.commenting_user.isEmpty {
-                        SGNavigationLink(destination: UserView(comment.commenting_user), presentation: .inline) {
-                            Text(comment.commenting_user)
-                                .foregroundColor(comment.usernameColor(isAuthor:
-                                    my_story.submitter_user == comment.commenting_user && my_story.user_is_author))
-                                .strikethrough(comment.user_is_inactive == true)
-                                .accessibilityValue(comment.user_is_inactive == true
-                                    ? Text("Inactive user")
-                                    : (comment.user_is_new == true ? Text("New user") : Text("")))
-                                .lineLimit(1)
-                        }
-                        if comment.isOriginalPoster(storySubmitter: my_story.submitter_user) {
-                            Text("OP", comment: "Badge identifying the user who submitted the story.")
-                                .font(style: .caption2)
-                                .bold()
-                                .foregroundStyle(Color.blue)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                                .fixedSize()
-                                .accessibilityLabel("Original poster")
-                        }
-                        if let date = comment.displayDate {
-                            Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                                .font(style: .caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    commentVoteButton(comment)
-                }
-                .font(style: .subheadline)
-            }, rowContent: { comment, composer in
-                VStack(alignment: .leading, spacing: 8.0) {
-                    let html = HTMLView(html: comment.comment, pageURL: resolvedStoryURL, allowsTextSelection: false)
-                    html
-                        .accessibilityIdentifier("comment-body-\(comment.id)")
-                    ForEach(html.links, id: \.self) { link in
-                        URLView(link: link, pageURL: resolvedStoryURL)
-                            .environmentObject(urlToOpen)
-                    }
-                    if canInteract {
-                        commentActions(comment, composer: composer)
-                    }
-                }
-            }, highlightedCommentID: focusedCommentID, rootDepth: focused?.depth ?? 0,
-                composerContent: canInteract ? { mode in makeCommentComposer(mode) } : nil)
-            .padding(.bottom)
+            commentHierarchy(my_story, roots: focused.map { [$0.thread] } ?? roots,
+                highlightedCommentID: focusedCommentID, rootDepth: focused?.depth ?? 0)
         }
+    }
+
+    private func commentHierarchy(_ my_story: Story, roots: [CommentStructure],
+                                  highlightedCommentID: String? = nil, rootDepth: Int = 0) -> some View {
+        HierarchyList(data: roots, header: { comment in
+            HStack(alignment: .center, spacing: 8) {
+                if !comment.commenting_user.isEmpty {
+                    SGNavigationLink(destination: UserView(comment.commenting_user), presentation: .inline) {
+                        Text(comment.commenting_user)
+                            .foregroundColor(comment.usernameColor(isAuthor:
+                                my_story.submitter_user == comment.commenting_user && my_story.user_is_author))
+                            .strikethrough(comment.user_is_inactive == true)
+                            .accessibilityValue(comment.user_is_inactive == true
+                                ? Text("Inactive user")
+                                : (comment.user_is_new == true ? Text("New user") : Text("")))
+                            .lineLimit(1)
+                    }
+                    if comment.isOriginalPoster(storySubmitter: my_story.submitter_user) {
+                        Text("OP", comment: "Badge identifying the user who submitted the story.")
+                            .font(style: .caption2)
+                            .bold()
+                            .foregroundStyle(Color.blue)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                            .fixedSize()
+                            .accessibilityLabel("Original poster")
+                    }
+                    if let date = comment.displayDate {
+                        Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                            .font(style: .caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                commentVoteButton(comment)
+            }
+            .font(style: .subheadline)
+        }, rowContent: { comment, composer in
+            VStack(alignment: .leading, spacing: 8.0) {
+                let html = HTMLView(html: comment.comment, pageURL: resolvedStoryURL, allowsTextSelection: false)
+                html
+                    .accessibilityIdentifier("comment-body-\(comment.id)")
+                ForEach(html.links, id: \.self) { link in
+                    URLView(link: link, pageURL: resolvedStoryURL)
+                        .environmentObject(urlToOpen)
+                }
+                if canInteract {
+                    commentActions(comment, composer: composer)
+                }
+            }
+        }, highlightedCommentID: highlightedCommentID, rootDepth: rootDepth,
+            composerContent: canInteract ? { mode in makeCommentComposer(mode) } : nil,
+            willPresentComposer: { commentDraft = nil },
+            continuationContent: makeCommentThread)
+        .padding(.bottom)
+    }
+
+    private func makeCommentThread(_ commentID: String) -> AnyView {
+        AnyView(StoryCommentThreadView(story: story, commentID: commentID) { currentStory, thread, depth in
+            commentHierarchy(currentStory, roots: [thread], rootDepth: depth)
+        })
     }
 
     private var canVote: Bool {
@@ -338,6 +358,7 @@ struct StoryView: View {
 
     private func makeCommentComposer(_ mode: CommentComposerMode) -> CommentComposerView {
         CommentComposerView(mode: mode, storyID: resolvedStoryID, commentsURL: resolvedStoryURL,
+            draft: $commentDraft,
             didSubmit: { try? await story.load() })
     }
 
@@ -349,52 +370,16 @@ struct StoryView: View {
         canInteract && story.story?.can_comment == true
     }
 
-    @ViewBuilder
     private func commentVoteButton(_ comment: Comment) -> some View {
-        if canVote && comment.can_vote == true {
-            Button {
+        StoryCommentVoteButton(comment: comment, canVote: canVote,
+            activeCommentActionID: $activeCommentActionID) {
                 toggleCommentVote(comment)
-            } label: {
-                if activeCommentActionID == comment.short_id {
-                    ProgressView()
-                } else {
-                    Label(
-                        comment.displayedScore,
-                        systemImage: "arrow.up"
-                    )
-                    .foregroundStyle(comment.user_upvoted == true ? Color.accentColor : Color.gray)
-                }
             }
-            .buttonStyle(.plain)
-            .disabled(activeCommentActionID != nil || lobstersSession.activeAction != nil)
-            .accessibilityLabel(comment.user_upvoted == true ? "Remove comment upvote" : "Upvote comment")
-        } else {
-            Text("\(Image(systemName: "arrow.up")) \(comment.displayedScore)")
-                .foregroundColor(.gray)
-        }
     }
 
-    @ViewBuilder
     private func commentActions(_ comment: Comment, composer: Binding<CommentComposerMode?>) -> some View {
-        HStack(spacing: 16) {
-            if comment.can_reply == true {
-                Button("Reply") {
-                    composer.wrappedValue = .reply(comment)
-                }
-            }
-            if comment.can_edit == true {
-                Button("Edit") {
-                    composer.wrappedValue = .edit(comment)
-                }
-            }
-            if comment.can_delete == true {
-                Button("Delete", role: .destructive) {
-                    commentPendingDeletion = comment
-                }
-            }
-        }
-        .font(.caption)
-        .disabled(lobstersSession.activeAction != nil)
+        StoryCommentActions(comment: comment, composer: composer, draft: $commentDraft,
+            pendingDeletion: $commentPendingDeletion)
     }
 
     private func toggleStoryVote(currentState: Bool) {
@@ -519,5 +504,88 @@ struct StoryView: View {
                 presentedError = error
             }
         }
+    }
+}
+
+/// The navigation path retains this view, so observe the story and resolve the
+/// subtree by ID each time its comments change instead of retaining a snapshot.
+private struct StoryCommentThreadView<Content: View>: View {
+    @ObservedObject var story: StoryFetcher
+    let commentID: String
+    let content: (Story, CommentStructure, Int) -> Content
+
+    var body: some View {
+        ScrollView {
+            if let currentStory = story.story,
+               let parent = currentStory.sorted_comments.lazy.compactMap({ $0.find(commentID) }).first {
+                content(currentStory, parent.thread, parent.depth)
+            } else {
+                ContentUnavailableView("Comment unavailable", systemImage: "bubble.left",
+                    description: Text("This comment could not be found in the discussion."))
+            }
+        }
+        .navigationTitle("Thread")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Controls in retained destinations read bindings and session changes directly.
+private struct StoryCommentVoteButton: View {
+    @EnvironmentObject private var lobstersSession: LobstersSession
+    let comment: Comment
+    let canVote: Bool
+    @Binding var activeCommentActionID: String?
+    let action: () -> Void
+
+    var body: some View {
+        if canVote && lobstersSession.isAuthenticated && comment.can_vote == true {
+            Button(action: action) {
+                if activeCommentActionID == comment.short_id {
+                    ProgressView()
+                } else {
+                    Label(comment.displayedScore, systemImage: "arrow.up")
+                        .foregroundStyle(comment.user_upvoted == true ? Color.accentColor : Color.gray)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("comment-vote-\(comment.short_id)")
+            .disabled(activeCommentActionID != nil || lobstersSession.activeAction != nil)
+            .accessibilityLabel(comment.user_upvoted == true ? "Remove comment upvote" : "Upvote comment")
+        } else {
+            Text("\(Image(systemName: "arrow.up")) \(comment.displayedScore)")
+                .foregroundColor(.gray)
+        }
+    }
+}
+
+private struct StoryCommentActions: View {
+    @EnvironmentObject private var lobstersSession: LobstersSession
+    let comment: Comment
+    @Binding var composer: CommentComposerMode?
+    @Binding var draft: String?
+    @Binding var pendingDeletion: Comment?
+
+    var body: some View {
+        HStack(spacing: 16) {
+            if comment.can_reply == true {
+                Button("Reply") {
+                    draft = nil
+                    composer = .reply(comment)
+                }
+            }
+            if comment.can_edit == true {
+                Button("Edit") {
+                    draft = nil
+                    composer = .edit(comment)
+                }
+            }
+            if comment.can_delete == true {
+                Button("Delete", role: .destructive) {
+                    pendingDeletion = comment
+                }
+            }
+        }
+        .font(.caption)
+        .disabled(lobstersSession.activeAction != nil)
     }
 }

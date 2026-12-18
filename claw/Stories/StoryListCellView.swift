@@ -18,61 +18,56 @@ public class ObservableActiveSheet: ObservableObject {
 struct StoryListCellView: View {
     var story: NewestStory
     @Environment(Settings.self) var settings
+    @Environment(\.storySelection) private var storySelection
     
     @State var activeSheet: ActiveSheet?
     @State var backgroundColorState = Color(UIColor.systemBackground)
     
     @State var navigationLinkActive = false
+
+    private var isSelected: Bool {
+        storySelection?.wrappedValue?.short_id == story.short_id
+    }
     
     var body: some View {
         ZStack {
-           NavigationLink(
-            destination: StoryView(story),
-            isActive: $navigationLinkActive,
-            label: { EmptyView() })
+            if storySelection == nil {
+                NavigationLink(
+                    destination: StoryView(story),
+                    isActive: $navigationLinkActive,
+                    label: { EmptyView() }
+                )
+            }
             StoryCell(story: story)
-                .padding([.horizontal]).padding([.vertical], settings.layout > .compact ? 8.0 : 4.0).background(backgroundColorState.ignoresSafeArea()).contextMenu(menuItems:{
-            if story.url.isEmpty {
-                Button(action: {
-                    activeSheet = .share(URL(string: story.short_id_url)!)
-                }, label: {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                })
-            } else {
-                Menu(content: {
-                    Button(action: {
-                        activeSheet = .share(URL(string: story.short_id_url)!)
-                    }, label: {
-                        Label("Lobsters URL", systemImage: "book")
-                    })
-                    if !story.url.isEmpty {
-                        Button(action: {
-                            activeSheet = .share(URL(string: story.url)!)
-                        }, label: {
-                            Label("Story URL", systemImage: "link")
-                        })
-                        Button(action: {
-                            activeSheet = .share(URL(string: "https://archive.md/\(story.url)")!)
-                        }, label: {
-                            Label("Story Cache URL", systemImage: "archivebox")
-                        })
+                .padding([.horizontal]).padding([.vertical], settings.layout > .compact ? 8.0 : 4.0)
+                .background {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(Color.accentColor.opacity(0.15))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                    } else if storySelection == nil {
+                        backgroundColorState
                     }
-                }, label: {
-                    Label("Share", systemImage: "square.and.arrow.up.on.square")
-                })
-            }
-        }).sheet(item: self.$activeSheet) {
-            item in
-            switch item {
-            case .share(let url):
-                ShareSheet(activityItems: [url])
-            default:
-                Text("\(activeSheet.debugDescription)")
-            }
-        }
+                }
+                .contentShape(Rectangle())
+                .contextMenu { shareMenu }
+                .sheet(item: $activeSheet) { item in
+                    switch item {
+                    case .share(let url):
+                        ShareSheet(activityItems: [url])
+                    default:
+                        Text("\(activeSheet.debugDescription)")
+                    }
+                }
         }
         .accessibilityIdentifier("story-row-\(story.short_id)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onTapGesture(count: 1, perform: {
+            if let storySelection {
+                storySelection.wrappedValue = story
+                return
+            }
             withAnimation(.easeIn) {
                 backgroundColorState = Color(UIColor.systemGray4)
                 withAnimation(.easeOut) {
@@ -81,5 +76,30 @@ struct StoryListCellView: View {
                 }
             }
         })
+    }
+
+    @ViewBuilder
+    private var shareMenu: some View {
+        if story.url.isEmpty {
+            Button {
+                activeSheet = .share(URL(string: story.short_id_url)!)
+            } label: {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
+        } else {
+            Menu {
+                Button("Lobsters URL", systemImage: "book") {
+                    activeSheet = .share(URL(string: story.short_id_url)!)
+                }
+                Button("Story URL", systemImage: "link") {
+                    activeSheet = .share(URL(string: story.url)!)
+                }
+                Button("Story Cache URL", systemImage: "archivebox") {
+                    activeSheet = .share(URL(string: "https://archive.md/\(story.url)")!)
+                }
+            } label: {
+                Label("Share", systemImage: "square.and.arrow.up.on.square")
+            }
+        }
     }
 }

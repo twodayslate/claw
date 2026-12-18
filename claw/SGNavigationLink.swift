@@ -14,6 +14,7 @@ struct SGNavigationLink<Content, Destination>: View where Destination: View, Con
     private let content: () -> Content
 
     @State private var isLinkActive = false
+    @Environment(\.storyDetailPush) private var storyDetailPush
 
     init(
         destination: Destination,
@@ -54,7 +55,11 @@ struct SGNavigationLink<Content, Destination>: View where Destination: View, Con
     }
 
     private func activate() {
-        isLinkActive = true
+        if let storyDetailPush {
+            storyDetailPush(AnyView(destination))
+        } else {
+            isLinkActive = true
+        }
     }
 }
 
