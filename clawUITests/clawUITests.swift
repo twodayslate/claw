@@ -401,6 +401,48 @@ class clawUITests: XCTestCase {
         }
     }
 
+    func testStoryShareToolbarUsesVerticalBar() throws {
+        try requireSplitNavigationFixture()
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        let expectsShare = ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_STORY_SHARE"] == "1"
+        let expectsSplit = ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1"
+        app.launch()
+        for storyID in ["split1", "share1"] {
+            let row = app.staticTexts["story-row-\(storyID)"].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 30))
+            app.buttons["story-row-\(storyID)"].firstMatch.tap()
+            let title = app.descendants(matching: .any)["story-title-\(storyID)"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 20))
+            let discussion = storyID == "split1" ? "Reading stories side by side" : "Sharing a linked story"
+            XCTAssertTrue(renderedText("Discussion for \(discussion).", in: app).waitForExistence(timeout: 30))
+            let share = app.buttons["story-share-\(storyID)"].firstMatch
+            XCTAssertEqual(share.waitForExistence(timeout: 3), expectsShare)
+            if storyID == "share1" {
+                XCTAssertFalse(app.buttons["story-share-split1"].exists)
+            }
+            addScreenshot(named: "Story share toolbar - \(storyID)")
+            if expectsShare {
+                share.tap()
+                if storyID == "share1" {
+                    XCTAssertTrue(app.buttons["Lobsters URL"].waitForExistence(timeout: 5))
+                    XCTAssertTrue(app.buttons["Story URL"].exists)
+                    XCTAssertTrue(app.buttons["Story Cache URL"].exists)
+                    addScreenshot(named: "Story share menu")
+                    app.buttons["Lobsters URL"].tap()
+                }
+                let copy = app.cells.matching(NSPredicate(format: "label == 'Copy'")).firstMatch
+                XCTAssertTrue(copy.waitForExistence(timeout: 10), app.debugDescription)
+                XCTAssertEqual(app.otherElements["LP.CaptionBar.BottomCaption"].label, "localhost")
+                copy.tap()
+                XCTAssertTrue(copy.waitForNonExistence(timeout: 10))
+            }
+            if !expectsSplit {
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+            }
+        }
+    }
+
     func testStoryListSelectionAcrossTabsAndSizes() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["RUN_SPLIT_NAVIGATION_UI_TESTS"] == "1",
