@@ -224,35 +224,148 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 10))
     }
 
-    func testReselectingStoryReturnsFromProfile() throws {
+    func testSplitProfileSheetPreservesDiscussionAndRoutesTag() throws {
         try requireSplitNavigationFixture()
-        try XCTSkipUnless(
-            ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
-            "Requires a sidebar beside the detail column."
-        )
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+                          "Requires a sidebar beside the detail column.")
         let app = configuredApplication()
         app.launchArguments += ["-contentViewSelection", "Hottest"]
         app.launch()
         let row = app.staticTexts["story-row-split1"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30))
         row.tap()
-        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 30))
         let title = app.staticTexts["story-title-split1"].firstMatch
+        let discussion = renderedText("Discussion for Reading stories side by side.", in: app)
+        XCTAssertTrue(discussion.waitForExistence(timeout: 30))
         let detailMinimumX = title.frame.minX
+        let originalFrame = title.frame
         let authors = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'"))
-        let author = try XCTUnwrap(authors.allElementsBoundByIndex.first {
+        let sidebarAuthor = try XCTUnwrap(authors.allElementsBoundByIndex.first {
+            $0.isHittable && $0.frame.maxX < detailMinimumX
+        })
+        sidebarAuthor.tap()
+        let close = app.buttons["profile-sheet-close"]
+        XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
+        addScreenshot(named: "Profile opened from the sidebar")
+        XCTAssertTrue(close.isHittable, "A split-view profile must be a dismissible sheet.")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(title.isHittable)
+        XCTAssertTrue(row.isSelected)
+        XCTAssertEqual(title.frame.minY, originalFrame.minY, accuracy: 1)
+
+        let detailAuthor = try XCTUnwrap(authors.allElementsBoundByIndex.first {
             $0.isHittable && $0.frame.minX >= detailMinimumX
         })
+        detailAuthor.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        addScreenshot(named: "Profile opened from a discussion")
+        let tag = app.descendants(matching: .any)["profile-tag-programming"].firstMatch
+        reveal(tag, in: app)
+        tag.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["programming"].waitForExistence(timeout: 10))
+        XCTAssertTrue(discussion.isHittable, "A profile tag must preserve the open discussion.")
+        let otherRow = app.staticTexts["story-row-split2"].firstMatch
+        XCTAssertTrue(otherRow.waitForExistence(timeout: 30))
+        otherRow.tap()
+        XCTAssertTrue(renderedText("Discussion for Keeping your place as the window changes.", in: app)
+            .waitForExistence(timeout: 30))
+        XCTAssertTrue(otherRow.isSelected)
+        addScreenshot(named: "Profile tag dismissed the sheet and opened a sidebar story")
+
+        let commentAuthor = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH 'comment-author-'"
+        )).firstMatch
+        XCTAssertTrue(commentAuthor.isHittable)
+        commentAuthor.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(otherRow.isSelected)
+    }
+
+    func testSplitProfileSheetOpensStoriesAndComments() throws {
+        try requireSplitNavigationFixture()
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+                          "Requires a sidebar beside the detail column.")
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        let row = app.staticTexts["story-row-split1"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        let author = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'")).firstMatch
+        XCTAssertTrue(author.isHittable)
         author.tap()
-        let profileName = app.staticTexts["user-profile-name"]
-        XCTAssertTrue(profileName.waitForExistence(timeout: 30))
-        // The profile's activity list contains the same story identifiers.
-        let sidebarRow = try XCTUnwrap(app.staticTexts.matching(identifier: "story-row-split1")
-            .allElementsBoundByIndex.first { $0.isHittable && $0.frame.maxX < detailMinimumX })
-        sidebarRow.tap()
-        XCTAssertTrue(title.waitForExistence(timeout: 10))
-        XCTAssertFalse(profileName.exists)
-        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 30))
+        let close = app.buttons["profile-sheet-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        let profileStory = app.staticTexts["story-row-split2"].firstMatch
+        reveal(profileStory, in: app)
+        addScreenshot(named: "Story activity inside a profile sheet")
+        profileStory.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        let otherTitle = app.staticTexts["story-title-split2"].firstMatch
+        XCTAssertTrue(otherTitle.waitForExistence(timeout: 30))
+        XCTAssertTrue(renderedText("Discussion for Keeping your place as the window changes.", in: app)
+            .waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["story-row-split2"].firstMatch.isSelected)
+        addScreenshot(named: "Profile story opened in the split detail")
+
+        let detailAuthor = try XCTUnwrap(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'"))
+            .allElementsBoundByIndex.first { $0.isHittable && $0.frame.minX >= otherTitle.frame.minX })
+        detailAuthor.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        let picker = app.segmentedControls["user-activity-picker"]
+        reveal(picker, in: app)
+        picker.buttons["Comments"].tap()
+        let comment = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'profile-comment-' AND label CONTAINS 'Reading stories side by side'"
+        )).firstMatch
+        reveal(comment, in: app)
+        addScreenshot(named: "Comment activity inside a profile sheet")
+        comment.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app)
+            .waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Linked comment"].exists)
+        XCTAssertFalse(otherTitle.exists)
+        XCTAssertFalse(app.staticTexts["story-row-split2"].firstMatch.isSelected)
+        addScreenshot(named: "Profile comment opened in the split detail")
+        row.tap()
+        XCTAssertTrue(app.staticTexts["story-title-split1"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(row.isSelected)
+        XCTAssertFalse(app.staticTexts["Linked comment"].exists)
+    }
+
+    func testCompactProfileNavigationKeepsBackHistory() throws {
+        try requireSplitNavigationFixture()
+        try XCTSkipIf(ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+                      "Run this navigation check in a compact window.")
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        let row = app.staticTexts["story-row-split1"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app)
+            .waitForExistence(timeout: 30))
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["profile-sheet-close"].exists)
+        let tag = app.descendants(matching: .any)["profile-tag-programming"].firstMatch
+        reveal(tag, in: app)
+        tag.tap()
+        XCTAssertTrue(app.navigationBars["programming"].waitForExistence(timeout: 10))
+        let otherRow = app.staticTexts["story-row-split2"].firstMatch
+        XCTAssertTrue(otherRow.waitForExistence(timeout: 30))
+        otherRow.tap()
+        XCTAssertTrue(renderedText("Discussion for Keeping your place as the window changes.", in: app)
+            .waitForExistence(timeout: 30))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["programming"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 10))
+        addScreenshot(named: "Compact profile retains push navigation and Back history")
     }
 
     func testStorySelectionDismissesContinuedThreads() throws {
@@ -459,9 +572,8 @@ class clawUITests: XCTestCase {
         let app = configuredApplication()
         app.launchArguments += ["-contentViewSelection", "Hottest"]
         let expectsSplit = ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1"
-        if expectsSplit {
-            XCUIDevice.shared.orientation = .landscapeLeft
-        }
+        // Keep the configured split layout. Rotating a book-mode Duo can turn
+        // its side-by-side regions into a narrow column and invalidate this expectation.
         let row = app.staticTexts["story-row-split1"].firstMatch
         let otherRow = app.staticTexts["story-row-split2"].firstMatch
         let detail = app.staticTexts["story-title-split1"].firstMatch

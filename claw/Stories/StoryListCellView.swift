@@ -20,6 +20,7 @@ struct StoryListCellView: View {
     @Environment(Settings.self) var settings
     @Environment(\.storySelection) private var storySelection
     @Environment(\.highlightsStorySelection) private var highlightsStorySelection
+    @Environment(\.profileSheetNavigation) private var profileSheetNavigation
     
     @State var activeSheet: ActiveSheet?
     @State var backgroundColorState = Color(UIColor.systemBackground)
@@ -32,7 +33,7 @@ struct StoryListCellView: View {
     
     var body: some View {
         ZStack {
-            if storySelection == nil {
+            if storySelection == nil && profileSheetNavigation == nil {
                 NavigationLink(
                     destination: StoryView(story),
                     isActive: $navigationLinkActive,
@@ -65,6 +66,10 @@ struct StoryListCellView: View {
         .accessibilityIdentifier("story-row-\(story.short_id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onTapGesture(count: 1, perform: {
+            if let profileSheetNavigation {
+                profileSheetNavigation.open(.story(story))
+                return
+            }
             if let storySelection {
                 storySelection.wrappedValue = story
                 return

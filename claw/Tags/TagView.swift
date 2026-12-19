@@ -22,7 +22,7 @@ struct TagView: View {
         SGNavigationLink(
             destination: TagStoryView(tags: [tag]),
             presentation: .button,
-            sidebarTag: tag
+            route: .tag(tag)
         ) {
             Text(tag)
                 .font(style: .footnote)

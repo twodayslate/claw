@@ -15,6 +15,11 @@ selected story through tab switches and size changes.
 In wide layouts, tapping a story or profile tag opens its filtered feed in the
 sidebar while keeping the discussion visible. Selecting a story from that feed
 updates the discussion. Narrow layouts keep tag feeds in their Back history.
+Usernames open a profile sheet in wide layouts, preserving both the feed and
+discussion underneath. Closing it returns to the same position. Choosing a
+profile tag dismisses the sheet and changes the sidebar; choosing a submitted
+story or comment dismisses it and opens that discussion in the detail column.
+Profiles keep ordinary push navigation in narrow layouts.
 Book mode uses the system's fold regions: the list and discussion occupy
 separate regions. Flat mode restores the standard sidebar proportions.
 The discussion region shows a selection prompt until a story is chosen, then
@@ -50,8 +55,13 @@ discarding an unfinished comment or a pushed profile. Run these rotation checks
 on a narrow phone with the same local fixture flags and
 `TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=0`. Verify the same states on Duo by
 folding between book, flat, and cover displays; rotation alone may leave its
-book-mode window unchanged. `testReselectingStoryReturnsFromProfile` checks
-sidebar reselection with `TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1`.
+book-mode window unchanged. `testSplitProfileSheetPreservesDiscussionAndRoutesTag`
+checks sheet dismissal, preserved selection, and sidebar tag routing from
+sidebar, story, and comment usernames. `testSplitProfileSheetOpensStoriesAndComments`
+checks profile activity routing into the main detail. Run both with
+`TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1`. `testCompactProfileNavigationKeepsBackHistory`
+checks the pushed profile, tag feed, discussion, and Back history with the split
+flag set to `0`.
 `testStorySelectionDismissesContinuedThreads` uses the fixture's long discussion
 to check both same-story reselection and switching to another sidebar story.
 Run it in iPad portrait or Duo book mode to expose the continuation boundary.

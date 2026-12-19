@@ -11,22 +11,24 @@ struct SGNavigationLink<Content, Destination>: View where Destination: View, Con
 
     private let destination: Destination
     private let presentation: Presentation
-    private let sidebarTag: String?
+    private let route: StoryLinkDestination?
     private let content: () -> Content
 
     @State private var isLinkActive = false
     @Environment(\.storyDetailPush) private var storyDetailPush
     @Environment(\.storyTagNavigation) private var storyTagNavigation
+    @Environment(\.userProfileNavigation) private var userProfileNavigation
+    @Environment(\.profileSheetNavigation) private var profileSheetNavigation
 
     init(
         destination: Destination,
         presentation: Presentation = .row,
-        sidebarTag: String? = nil,
+        route: StoryLinkDestination? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.destination = destination
         self.presentation = presentation
-        self.sidebarTag = sidebarTag
+        self.route = route
         self.content = content
     }
 
@@ -59,9 +61,20 @@ struct SGNavigationLink<Content, Destination>: View where Destination: View, Con
     }
 
     private func activate() {
-        if let sidebarTag, let storyTagNavigation {
-            storyTagNavigation.open(sidebarTag)
-            return
+        if let route {
+            if case .user(let username) = route {
+                if let userProfileNavigation {
+                    userProfileNavigation.open(username)
+                    return
+                }
+            } else if let profileSheetNavigation {
+                profileSheetNavigation.open(route)
+                return
+            }
+            if case .tag(let tag) = route, let storyTagNavigation {
+                storyTagNavigation.open(tag)
+                return
+            }
         }
         if let storyDetailPush {
             storyDetailPush(AnyView(destination))

@@ -51,7 +51,7 @@ struct StoryCell: View {
                     }
                     HStack {
                         if !story.submitter_user.isEmpty {
-                            SGNavigationLink(destination: UserView(story.submitter_user), presentation: .inline) {
+                            SGNavigationLink(destination: UserView(story.submitter_user), presentation: .inline, route: .user(story.submitter_user)) {
                                 Text("via ").foregroundColor(Color.secondary) +
                                 Text(story.submitter_user)
                                     .foregroundColor(story.user_is_author == true ? .blue : .gray) +
@@ -72,7 +72,7 @@ struct StoryCell: View {
                                 }
                                 .buttonStyle(.plain)
                             } else {
-                                SGNavigationLink(destination: StoryView(story), presentation: .inline) {
+                                SGNavigationLink(destination: StoryView(story), presentation: .inline, route: .story(story)) {
                                     commentCount
                                 }
                             }

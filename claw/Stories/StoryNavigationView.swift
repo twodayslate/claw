@@ -39,6 +39,9 @@ struct StoryNavigationView<Content: View>: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedStory: NewestStory?
+    @State private var selectedDiscussion: (id: String, url: URL)?
+    @State private var presentedProfile: UserProfileDestination?
+    @State private var profileDestination: StoryLinkDestination?
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .sidebar
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var detailPresentationID = UUID()
@@ -57,6 +60,14 @@ struct StoryNavigationView<Content: View>: View {
                 .environment(\.storyTagNavigation, sizeClass == .regular ? StoryTagNavigation(
                     path: $sidebarPath, columnVisibility: $columnVisibility
                 ) : nil)
+                .environment(\.userProfileNavigation, sizeClass == .regular
+                    ? .sheet($presentedProfile) : nil)
+                .sheet(item: $presentedProfile, onDismiss: navigateFromProfile) { profile in
+                    UserProfileSheet(username: profile.username)
+                        .environment(\.profileSheetNavigation, ProfileSheetNavigation(
+                            profile: $presentedProfile, destination: $profileDestination
+                        ))
+                }
         }
     }
 
@@ -65,6 +76,7 @@ struct StoryNavigationView<Content: View>: View {
             get: { selectedStory },
             set: { story in
                 selectedStory = story
+                selectedDiscussion = nil
                 // Selecting even the same row returns from any nested detail route.
                 detailPath.removeAll()
                 detailPresentationID = UUID()
@@ -82,7 +94,9 @@ struct StoryNavigationView<Content: View>: View {
 
     private var detail: some View {
         Group {
-            if let selectedStory {
+            if let selectedDiscussion {
+                StoryView(selectedDiscussion.id, commentsURL: selectedDiscussion.url)
+            } else if let selectedStory {
                 StoryView(selectedStory)
             } else {
                 ContentUnavailableView(
@@ -95,6 +109,27 @@ struct StoryNavigationView<Content: View>: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             OfflineStatusBanner()
+        }
+    }
+
+    private func navigateFromProfile() {
+        guard let destination = profileDestination else { return }
+        profileDestination = nil
+        // Wait for the sheet to finish dismissing before navigating the split view.
+        switch destination {
+        case .tag(let tag):
+            StoryTagNavigation(path: $sidebarPath, columnVisibility: $columnVisibility).open(tag)
+            preferredCompactColumn = .sidebar
+        case .story(let story):
+            selection.wrappedValue = story
+        case .discussion(let id, let url):
+            selectedStory = nil
+            selectedDiscussion = (id, url)
+            detailPath.removeAll()
+            detailPresentationID = UUID()
+            preferredCompactColumn = .detail
+        case .user(let username):
+            presentedProfile = UserProfileDestination(username: username)
         }
     }
 
