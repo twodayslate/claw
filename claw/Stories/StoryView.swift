@@ -4,6 +4,25 @@ import SwiftData
 import BetterSafariView
 import SimpleCommon
 
+private struct StoryVerticalBarKey: UITraitBridgedEnvironmentKey {
+    static let defaultValue = false
+
+    static func read(from traitCollection: UITraitCollection) -> Bool {
+        if #available(iOS 27.1, *) {
+            return traitCollection.verticalBarEdge != .unspecified
+        }
+        return false
+    }
+
+    static func write(to mutableTraits: inout any UIMutableTraits, value: Bool) {
+        // The system owns this read-only trait; SwiftUI only consumes it.
+    }
+}
+
+private extension EnvironmentValues {
+    var storyUsesVerticalBar: Bool { self[StoryVerticalBarKey.self] }
+}
+
 struct StoryView: View {
     @EnvironmentObject private var storeModel: StoreKitModel
     @EnvironmentObject private var lobstersSession: LobstersSession
@@ -15,6 +34,7 @@ struct StoryView: View {
     @StateObject var story = StoryFetcher()
     @Environment(\.openURL) private var openURL
     @Environment(\.isLinkPreview) private var isLinkPreview
+    @Environment(\.storyUsesVerticalBar) private var storyUsesVerticalBar
     @State private var showsAllComments = false
 
     private var focusedCommentID: String? {
@@ -193,6 +213,21 @@ struct StoryView: View {
                 isScrolledFromTop = isScrolled
             }
             .navigationBarTitle(self.title, displayMode: .inline)
+            .toolbar {
+                if storyUsesVerticalBar && !isLinkPreview {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        if let story = story.story {
+                            StoryShareMenu(story: story, systemImage: "square.and.arrow.up")
+                                .accessibilityIdentifier("story-share-\(short_id)")
+                                .tint(.primary)
+                        } else if let story = from_newest {
+                            StoryShareMenu(story: story, systemImage: "square.and.arrow.up")
+                                .accessibilityIdentifier("story-share-\(short_id)")
+                                .tint(.primary)
+                        }
+                    }
+                }
+            }
             .onReceive(didReselect) { _ in
                 DispatchQueue.main.async {
                     if isScrolledFromTop {

@@ -21,8 +21,8 @@ To verify navigation against a disposable local server, seed
 `.ci/seed-split-navigation-fixture.rb` using the instance's Compose project name:
 
 ```sh
-COMPOSE_PROJECT_NAME=claw-lobsters-<unique-id> \
-  docker compose run --rm -T app bin/rails runner - \
+LOBSTERS_BASE_URL=http://localhost:3000 COMPOSE_PROJECT_NAME=claw-lobsters-<unique-id> \
+  docker compose run --rm -T -e LOBSTERS_BASE_URL app bin/rails runner - \
   < /path/to/claw/.ci/seed-split-navigation-fixture.rb
 ```
 
@@ -34,6 +34,11 @@ Run `testStoryListSelectionAcrossTabsAndSizes` with
 on the cover display or a narrow phone. The test checks all three feeds,
 discussion replacement, comment-count navigation, tab selection retention,
 and rotation.
+`testStoryShareToolbarUsesVerticalBar` checks sharing a text story and a linked
+story. Set `TEST_RUNNER_CLAW_UI_TEST_EXPECT_STORY_SHARE=1` on the Duo's inner
+display with vertical controls, or `0` on iPad and narrow phones. It checks the
+three URL choices for linked stories and opens the local Lobsters share sheet.
+Use the same loopback URL when seeding and building.
 Use a normally signed Debug simulator build so the shared keychain is available.
 `testCompactStorySelectionPreservesTagHistory` checks that Back restores a
 filtered feed on narrow screens. `testStoryDraftSurvivesSizeChanges` and

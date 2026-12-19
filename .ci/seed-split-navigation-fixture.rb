@@ -1,8 +1,23 @@
 # Run in a disposable local Lobsters checkout after bin/setup.
+require "uri"
+base = ENV.fetch("LOBSTERS_BASE_URL", "http://localhost:3000")
+raise "A loopback test server is required" unless %w[localhost 127.0.0.1].include?(URI(base).host)
+
 author = User.find_by!(username: "System")
 tag = Tag.find_or_create_by!(tag: "programming") do |record|
   record.category = Category.first!
   record.description = "Programming"
+end
+
+# Keep the share-menu fixture local; Lobsters normally rejects loopback story URLs.
+story = Story.find_or_initialize_by(title: "Sharing a linked story")
+story.assign_attributes(user: author, description: "A local linked story for share-menu checks.",
+  tags: [tag])
+story[:url] = "" # The URL setter ignores blank values when rerunning the fixture.
+story.save!
+story.update_columns(short_id: "share1", url: "#{base}/about")
+Comment.find_or_create_by!(story: story, comment: "Discussion for Sharing a linked story.") do |comment|
+  comment.user = author
 end
 
 # A long discussion exposes a continuation even in a wide iPad detail column.

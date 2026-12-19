@@ -12,7 +12,6 @@ struct StoryHeaderView<T: GenericStory>: View {
     @State var backgroundColorState = Color(UIColor.systemBackground)
     
     @EnvironmentObject var urlToOpen: ObservableURL
-    @EnvironmentObject var observableSheet: ObservableActiveSheet
     
     var body: some View {
         VStack(alignment: .leading) {
@@ -93,37 +92,9 @@ struct StoryHeaderView<T: GenericStory>: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open story")
                 }
-            }.padding().background(backgroundColorState.ignoresSafeArea()).contextMenu(menuItems: {
-                if story.url.isEmpty {
-                    Button(action: {
-                        observableSheet.sheet = .share(URL(string: story.short_id_url)!)
-                    }, label: {
-                        Label("Share", systemImage: "square.and.arrow.up")
-                    })
-                } else {
-                    Menu(content: {
-                        Button(action: {
-                            observableSheet.sheet = .share(URL(string: story.short_id_url)!)
-                        }, label: {
-                            Label("Lobsters URL", systemImage: "book")
-                        })
-                        if !story.url.isEmpty {
-                            Button(action: {
-                                observableSheet.sheet = .share(URL(string: story.url)!)
-                            }, label: {
-                                Label("Story URL", systemImage: "link")
-                            })
-                            Button(action: {
-                                observableSheet.sheet = .share(URL(string: "https://archive.md/\(story.url)")!)
-                            }, label: {
-                                Label("Story Cache URL", systemImage: "archivebox")
-                            })
-                        }
-                    }, label: {
-                        Label("Share", systemImage: "square.and.arrow.up.on.square")
-                    })
-                }
-            })
+            }.padding().background(backgroundColorState.ignoresSafeArea()).contextMenu {
+                StoryShareMenu(story: story)
+            }
 
             if story.description.count > 0 {
                 Divider().padding([.leading, .trailing])
