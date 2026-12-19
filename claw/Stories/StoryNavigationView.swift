@@ -4,6 +4,24 @@ extension EnvironmentValues {
     @Entry var storySelection: Binding<NewestStory?>? = nil
     @Entry var highlightsStorySelection = false
     @Entry var storyDetailPush: ((AnyView) -> Void)? = nil
+    @Entry var storyTagNavigation: StoryTagNavigation? = nil
+}
+
+struct StoryTagDestination: Hashable {
+    let tag: String
+}
+
+struct StoryTagNavigation {
+    @Binding var path: [StoryTagDestination]
+    @Binding var columnVisibility: NavigationSplitViewVisibility
+
+    func open(_ tag: String) {
+        let destination = StoryTagDestination(tag: tag)
+        if path.last != destination {
+            path.append(destination)
+        }
+        columnVisibility = .all
+    }
 }
 
 private struct StoryDetailDestination: Hashable {
@@ -25,16 +43,20 @@ struct StoryNavigationView<Content: View>: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var detailPresentationID = UUID()
     @State private var detailPath: [StoryDetailDestination] = []
+    @State private var sidebarPath: [StoryTagDestination] = []
 
     var body: some View {
         GeometryReader { geometry in
             let sizeClass: UserInterfaceSizeClass? = geometry.size.width < 700 ? .compact : horizontalSizeClass
             // Collapse the same split view on cover displays and narrow windows.
             // Replacing its hierarchy here would discard navigation and drafts.
-            splitView
+            splitView(highlightsSelection: sizeClass == .regular)
                 .environment(\.horizontalSizeClass, sizeClass)
                 // A narrow sidebar can be compact even while both columns are visible.
                 .environment(\.highlightsStorySelection, sizeClass == .regular)
+                .environment(\.storyTagNavigation, sizeClass == .regular ? StoryTagNavigation(
+                    path: $sidebarPath, columnVisibility: $columnVisibility
+                ) : nil)
         }
     }
 
@@ -76,15 +98,20 @@ struct StoryNavigationView<Content: View>: View {
         }
     }
 
-    private var splitView: some View {
+    private func splitView(highlightsSelection: Bool) -> some View {
         // System column sizing follows the Duo's active fold regions in book mode
         // and returns to standard sidebar proportions when the display is flat.
         NavigationSplitView(
             columnVisibility: $columnVisibility,
             preferredCompactColumn: $preferredCompactColumn
         ) {
-            NavigationStack {
+            NavigationStack(path: $sidebarPath) {
                 sidebar
+                    .navigationDestination(for: StoryTagDestination.self) { destination in
+                        TagStoryView(tags: [destination.tag])
+                            .environment(\.storySelection, selection)
+                            .environment(\.highlightsStorySelection, highlightsSelection)
+                    }
                     .containerBackground(Color(uiColor: .systemBackground), for: .navigation)
                     .containerBackground(Color(uiColor: .separator), for: .navigationSplitView)
             }

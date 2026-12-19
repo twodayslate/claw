@@ -11,18 +11,22 @@ struct SGNavigationLink<Content, Destination>: View where Destination: View, Con
 
     private let destination: Destination
     private let presentation: Presentation
+    private let sidebarTag: String?
     private let content: () -> Content
 
     @State private var isLinkActive = false
     @Environment(\.storyDetailPush) private var storyDetailPush
+    @Environment(\.storyTagNavigation) private var storyTagNavigation
 
     init(
         destination: Destination,
         presentation: Presentation = .row,
+        sidebarTag: String? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.destination = destination
         self.presentation = presentation
+        self.sidebarTag = sidebarTag
         self.content = content
     }
 
@@ -55,6 +59,10 @@ struct SGNavigationLink<Content, Destination>: View where Destination: View, Con
     }
 
     private func activate() {
+        if let sidebarTag, let storyTagNavigation {
+            storyTagNavigation.open(sidebarTag)
+            return
+        }
         if let storyDetailPush {
             storyDetailPush(AnyView(destination))
         } else {

@@ -12,6 +12,9 @@ Hottest, Newest, and Tags use a story list and discussion split view when space
 allows. The sidebar control hides the list for full-width reading. Narrow
 windows show one column with back navigation to the list. Each tab keeps its own
 selected story through tab switches and size changes.
+In wide layouts, tapping a story or profile tag opens its filtered feed in the
+sidebar while keeping the discussion visible. Selecting a story from that feed
+updates the discussion. Narrow layouts keep tag feeds in their Back history.
 Book mode uses the system's fold regions: the list and discussion occupy
 separate regions. Flat mode restores the standard sidebar proportions.
 The discussion region shows a selection prompt until a story is chosen, then
@@ -57,6 +60,12 @@ inside a continued thread, and undoes the vote while checking both updates.
 Run it on a narrow phone, iPad portrait, or Duo book mode with the same flags.
 The split view keeps the same navigation hierarchy while its columns collapse
 and expand.
+`testTagNavigationKeepsStoriesInSplitDetail` checks tag taps from the discussion
+and sidebar, then opens stories from the filtered feed with
+`TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1`. Run the Duo in book mode with the
+physical orientation set to portrait. `testCompactStorySelectionFromDiscussionTag`
+checks opening a story through a discussion's tag feed and returning through
+that feed to the original discussion with the split flag set to `0`.
 
 For `testStorySelectionEmptyAndLoading`, also install
 `.ci/lobsters-split-navigation-fixture.rb` in the disposable server's

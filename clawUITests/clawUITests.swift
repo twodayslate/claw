@@ -66,6 +66,93 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Hottest"].waitForExistence(timeout: 10))
     }
 
+    func testTagNavigationKeepsStoriesInSplitDetail() throws {
+        try requireSplitNavigationFixture()
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+            "Requires a sidebar beside the detail column."
+        )
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+
+        let row = app.staticTexts["story-row-split1"].firstMatch
+        let otherRow = app.staticTexts["story-row-split2"].firstMatch
+        let title = app.staticTexts["story-title-split1"].firstMatch
+        let otherTitle = app.staticTexts["story-title-split2"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 30))
+        XCTAssertTrue(row.isHittable)
+        XCTAssertGreaterThan(title.frame.minX, row.frame.maxX, "Run this check with both split-view columns visible.")
+
+        let detailTag = try XCTUnwrap(app.buttons.matching(identifier: "story-tag-split1-programming")
+            .allElementsBoundByIndex.first { $0.isHittable && $0.frame.minX >= title.frame.minX })
+        detailTag.tap()
+        let filteredFeed = app.navigationBars["programming"].firstMatch
+        XCTAssertTrue(filteredFeed.waitForExistence(timeout: 10))
+        let filteredRows = NSPredicate { _, _ in
+            app.staticTexts.matching(identifier: "story-row-split2").allElementsBoundByIndex.contains {
+                $0.isHittable && $0.frame.midX >= filteredFeed.frame.minX && $0.frame.midX <= filteredFeed.frame.maxX
+            }
+        }
+        let feedLoaded = expectation(for: filteredRows, evaluatedWith: app)
+        wait(for: [feedLoaded], timeout: 30)
+        addScreenshot(named: "Tag tapped from a discussion")
+        XCTAssertTrue(title.exists, "Filtering the sidebar must preserve the open discussion.")
+        XCTAssertLessThan(filteredFeed.frame.maxX, title.frame.minX)
+        XCTAssertTrue(otherRow.waitForExistence(timeout: 15))
+        otherRow.tap()
+        XCTAssertTrue(otherTitle.waitForExistence(timeout: 20))
+        XCTAssertTrue(renderedText("Discussion for Keeping your place as the window changes.", in: app).waitForExistence(timeout: 30))
+        XCTAssertTrue(otherRow.isSelected)
+        addScreenshot(named: "Story opened from a filtered sidebar")
+
+        let repeatedTag = try XCTUnwrap(app.buttons.matching(identifier: "story-tag-split2-programming")
+            .allElementsBoundByIndex.first { $0.isHittable && $0.frame.minX >= otherTitle.frame.minX })
+        repeatedTag.tap()
+        filteredFeed.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Hottest"].waitForExistence(timeout: 10), "Tapping the same tag must not duplicate the sidebar route.")
+        let sidebarTag = try XCTUnwrap(app.buttons.matching(identifier: "story-tag-split1-programming")
+            .allElementsBoundByIndex.first { $0.isHittable && $0.frame.maxX < otherTitle.frame.minX })
+        sidebarTag.tap()
+        XCTAssertTrue(filteredFeed.waitForExistence(timeout: 10))
+        XCTAssertTrue(otherTitle.exists)
+        row.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        XCTAssertTrue(renderedText("Discussion for Reading stories side by side.", in: app).waitForExistence(timeout: 30))
+        addScreenshot(named: "Tag tapped from a sidebar row")
+    }
+
+    func testCompactStorySelectionFromDiscussionTag() throws {
+        try requireSplitNavigationFixture()
+        try XCTSkipIf(
+            ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+            "Run this back-navigation check in a compact window."
+        )
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        let row = app.staticTexts["story-row-split1"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        let originalDiscussion = renderedText("Discussion for Reading stories side by side.", in: app)
+        XCTAssertTrue(originalDiscussion.waitForExistence(timeout: 30))
+        app.buttons["story-tag-split1-programming"].firstMatch.tap()
+        let filteredFeed = app.navigationBars["programming"]
+        XCTAssertTrue(filteredFeed.waitForExistence(timeout: 10))
+        let otherRow = app.staticTexts["story-row-split2"].firstMatch
+        XCTAssertTrue(otherRow.waitForExistence(timeout: 15))
+        otherRow.tap()
+        XCTAssertTrue(renderedText("Discussion for Keeping your place as the window changes.", in: app).waitForExistence(timeout: 30))
+        addScreenshot(named: "Story opened from a discussion tag on a compact screen")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(filteredFeed.waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(originalDiscussion.waitForExistence(timeout: 10))
+    }
+
     func testStoryDraftSurvivesSizeChanges() throws {
         try requireSplitNavigationFixture()
         try requireCompactRotation()
