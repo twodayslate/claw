@@ -904,6 +904,41 @@ class clawUITests: XCTestCase {
         try checkProfileTitleAndAvatarWhileScrolling(rightToLeft: false)
     }
 
+    func testSettingsProfileAvatarCollapsesWhileScrolling() throws {
+        _ = try localBaseURL()
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Settings"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let account = app.buttons["lobsters-account-profile"]
+        XCTAssertTrue(account.waitForExistence(timeout: 10))
+        account.tap()
+
+        let avatar = app.images["user-profile-avatar"]
+        let name = app.staticTexts["user-profile-name"]
+        XCTAssertTrue(avatar.waitForExistence(timeout: 30))
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        let expandedWidth = avatar.frame.width
+        addScreenshot(named: "Settings profile avatar expanded")
+        XCTAssertGreaterThan(expandedWidth, 70)
+        let scrollView = app.scrollViews.containing(.segmentedControl, identifier: "user-activity-picker").firstMatch
+        XCTAssertTrue(scrollView.exists)
+        scrollView.swipeUp()
+        scrollView.swipeUp()
+        addScreenshot(named: "Settings profile avatar collapsed")
+        XCTAssertTrue(name.exists, "The profile title must stay visible while scrolling.")
+        XCTAssertLessThan(avatar.frame.width, 35)
+        XCTAssertEqual(avatar.frame.midY, name.frame.midY, accuracy: 2)
+        XCTAssertLessThan(avatar.frame.maxX, name.frame.minX)
+        XCTAssertTrue(app.frame.contains(avatar.frame), "The avatar must stay inside the app window.")
+
+        for _ in 0..<6 where avatar.frame.width < expandedWidth - 2 {
+            scrollView.swipeDown(velocity: .fast)
+        }
+        addScreenshot(named: "Settings profile avatar returned to the top")
+        XCTAssertEqual(avatar.frame.width, expandedWidth, accuracy: 2)
+    }
+
     func testRightToLeftProfileTitleAndAvatarStaySeparateWhileScrolling() throws {
         try checkProfileTitleAndAvatarWhileScrolling(rightToLeft: true)
     }
