@@ -24,7 +24,7 @@ struct UserView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var error: Error?
     @State private var avatarScrollOffset: CGFloat = 0
-    @State private var initialAvatarFrame: CGRect?
+    @State private var avatarRestingFrame: CGRect?
     @State private var titleAvatarFrame: CGRect?
     
     @Environment(Settings.self) var settings
@@ -65,11 +65,11 @@ struct UserView: View {
                             )
                             .onGeometryChange(for: CGRect.self) { geometry in
                                 geometry.frame(in: .global)
+                                    .offsetBy(dx: 0, dy: max(avatarScrollOffset, 0))
                             } action: { frame in
-                                guard avatarScrollOffset <= 0 else {
-                                    return
-                                }
-                                initialAvatarFrame = frame
+                                // The sheet may finish presenting after scrolling starts.
+                                // Recover the resting frame instead of requiring a sample at the top.
+                                avatarRestingFrame = frame
                             }
                             .anchorPreference(
                                 key: UserAvatarSourcePreferenceKey.self,
@@ -223,12 +223,12 @@ struct UserView: View {
     }
 
     private var avatarCollapseProgress: CGFloat {
-        guard let initialAvatarFrame, let titleAvatarFrame else {
+        guard let avatarRestingFrame, let titleAvatarFrame else {
             return 0
         }
 
         let collapseDistance = max(
-            initialAvatarFrame.midY - titleAvatarFrame.midY,
+            avatarRestingFrame.midY - titleAvatarFrame.midY,
             1
         )
         return min(max(avatarScrollOffset / collapseDistance, 0), 1)
@@ -240,11 +240,11 @@ struct UserView: View {
     }
 
     private var avatarTitleProgress: CGFloat {
-        guard let initialAvatarFrame, let titleAvatarFrame else {
+        guard let avatarRestingFrame, let titleAvatarFrame else {
             return 0
         }
 
-        let verticalTravel = initialAvatarFrame.minY - titleAvatarFrame.minY
+        let verticalTravel = avatarRestingFrame.minY - titleAvatarFrame.minY
         let distanceIntoBar = verticalTravel * avatarCollapseProgress
             - Layout.profileAvatarPadding
         // Keep the username centered until the avatar crosses the header padding

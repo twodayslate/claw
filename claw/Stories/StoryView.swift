@@ -174,7 +174,7 @@ struct StoryView: View {
                                 ForEach(1..<(story.comment_count+1)) { count in
                                     VStack(alignment: .leading) {
                                         HStack(alignment: .center) {
-                                            SGNavigationLink(destination: UserView(story.submitter_user), presentation: .inline) {
+                                            SGNavigationLink(destination: UserView(story.submitter_user), presentation: .inline, route: .user(story.submitter_user)) {
                                                 Text(String(repeating: " ", count: 8)).foregroundColor(.gray)
                                             }
                                             Spacer()
@@ -329,7 +329,7 @@ struct StoryView: View {
         HierarchyList(data: roots, header: { comment in
             HStack(alignment: .center, spacing: 8) {
                 if !comment.commenting_user.isEmpty {
-                    SGNavigationLink(destination: UserView(comment.commenting_user), presentation: .inline) {
+                    SGNavigationLink(destination: UserView(comment.commenting_user), presentation: .inline, route: .user(comment.commenting_user)) {
                         Text(comment.commenting_user)
                             .foregroundColor(comment.usernameColor(isAuthor:
                                 my_story.submitter_user == comment.commenting_user && my_story.user_is_author))
@@ -339,6 +339,7 @@ struct StoryView: View {
                                 : (comment.user_is_new == true ? Text("New user") : Text("")))
                             .lineLimit(1)
                     }
+                    .accessibilityIdentifier("comment-author-\(comment.id)")
                     if comment.isOriginalPoster(storySubmitter: my_story.submitter_user) {
                         Text("OP", comment: "Badge identifying the user who submitted the story.")
                             .font(style: .caption2)

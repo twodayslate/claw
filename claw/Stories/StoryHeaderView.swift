@@ -68,7 +68,7 @@ struct StoryHeaderView<T: GenericStory>: View {
                         VStack(alignment: .leading) {
                             TagList(storyID: story.short_id, tags: story.tags)
                             if !story.submitter_user.isEmpty {
-                                SGNavigationLink(destination: UserView(story.submitter_user), presentation: .inline) {
+                                SGNavigationLink(destination: UserView(story.submitter_user), presentation: .inline, route: .user(story.submitter_user)) {
                                     Text("via ").foregroundColor(Color.secondary) +
                                     Text(story.submitter_user)
                                         .foregroundColor(story.user_is_author ? .blue : .gray) +

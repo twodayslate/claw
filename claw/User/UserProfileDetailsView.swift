@@ -22,7 +22,7 @@ struct UserProfileDetailsView: View {
                 UserProfileRow("Joined") {
                     Text(joined, format: .dateTime.month(.wide).day().year())
                     if let inviter = user.invited_by_user, !inviter.isEmpty {
-                        NavigationLink(destination: UserView(inviter)) {
+                        SGNavigationLink(destination: UserView(inviter), presentation: .button, route: .user(inviter)) {
                             Text("Invited by \(inviter)")
                                 .foregroundStyle(Color.accentColor)
                         }
@@ -32,9 +32,10 @@ struct UserProfileDetailsView: View {
             }
             if let tag = user.profile?.mostCommonTag, !tag.isEmpty {
                 UserProfileRow("Most common tag") {
-                    SGNavigationLink(destination: TagStoryView(tags: [tag]), presentation: .inline) {
+                    SGNavigationLink(destination: TagStoryView(tags: [tag]), presentation: .inline, route: .tag(tag)) {
                         Text(tag).foregroundStyle(Color.accentColor)
                     }
+                    .accessibilityIdentifier("profile-tag-\(tag)")
                 }
             }
             if let hats = user.profile?.hats, !hats.isEmpty {

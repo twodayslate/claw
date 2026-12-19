@@ -21,7 +21,8 @@ struct TagView: View {
     var body: some View {
         SGNavigationLink(
             destination: TagStoryView(tags: [tag]),
-            presentation: .button
+            presentation: .button,
+            route: .tag(tag)
         ) {
             Text(tag)
                 .font(style: .footnote)

@@ -85,7 +85,8 @@ private struct UserCommentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                NavigationLink(destination: StoryView(comment.id, commentsURL: comment.url)) {
+                SGNavigationLink(destination: StoryView(comment.id, commentsURL: comment.url),
+                                 presentation: .button, route: .discussion(id: comment.id, url: comment.url)) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(comment.storyTitle).font(style: .headline)
                         Spacer(minLength: 8)
@@ -105,8 +106,10 @@ private struct UserCommentRow: View {
                 ForEach(html.links, id: \.self) { link in
                     URLView(link: link, pageURL: comment.storyURL)
                 }
-                NavigationLink("View discussion", destination: StoryView(comment.id, commentsURL: comment.url))
-                    .font(style: .subheadline)
+                SGNavigationLink(destination: StoryView(comment.id, commentsURL: comment.url),
+                                 presentation: .button, route: .discussion(id: comment.id, url: comment.url)) {
+                    Text("View discussion").font(style: .subheadline)
+                }
             }
             .padding()
             Divider().padding(.leading)
