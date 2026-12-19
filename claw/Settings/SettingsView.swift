@@ -80,7 +80,7 @@ struct SettingsView: View {
                             SettingsTextSizeSlider()
                         }
             } header: {
-                Text("Apperance").font(style: .footnote)
+                Text("Appearance").font(style: .footnote)
             }
             Section {
                 SettingsLayoutSlider()
