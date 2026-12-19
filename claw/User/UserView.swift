@@ -112,6 +112,7 @@ struct UserView: View {
         }
         .navigationBarTitle(self.username ?? "")
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(UserProfileNavigationBar())
         .toolbar {
             if let username {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -250,6 +251,18 @@ struct UserView: View {
         // Keep the username centered until the avatar crosses the header padding
         // into the bar, then make room before it reaches the other controls.
         return min(max(distanceIntoBar / (Layout.titleAvatarSize / 2), 0), 1)
+    }
+}
+
+private struct UserProfileNavigationBar: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 27.0, *) {
+            // The avatar animates into the title, so its destination must stay
+            // visible when Duo presents the other controls in a vertical bar.
+            content.toolbarMinimizationBehavior(.never, for: .navigationBar)
+        } else {
+            content
+        }
     }
 }
 
