@@ -59,7 +59,10 @@ book-mode window unchanged. `testSplitProfileSheetPreservesDiscussionAndRoutesTa
 checks sheet dismissal, preserved selection, and sidebar tag routing from
 sidebar, story, and comment usernames. `testSplitProfileSheetOpensStoriesAndComments`
 checks profile activity routing into the main detail. Run both with
-`TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1`. `testCompactProfileNavigationKeepsBackHistory`
+`TEST_RUNNER_CLAW_UI_TEST_EXPECT_SPLIT=1`.
+`testSplitProfileSheetAvatarCollapsesWhileScrolling` reopens the profile sheet,
+checks partial and complete avatar collapse into its title, and returns to the top.
+Run it with the same split flag. `testCompactProfileNavigationKeepsBackHistory`
 checks the pushed profile, tag feed, discussion, and Back history with the split
 flag set to `0`.
 `testStorySelectionDismissesContinuedThreads` uses the fixture's long discussion

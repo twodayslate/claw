@@ -285,6 +285,62 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(otherRow.isSelected)
     }
 
+    func testSplitProfileSheetAvatarCollapsesWhileScrolling() throws {
+        try requireSplitNavigationFixture()
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
+                          "Requires a sidebar beside the detail column.")
+        let app = configuredApplication()
+        app.launchArguments += ["-contentViewSelection", "Hottest"]
+        app.launch()
+        let row = app.staticTexts["story-row-split1"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        let discussion = app.staticTexts["story-title-split1"].firstMatch
+        XCTAssertTrue(discussion.waitForExistence(timeout: 30))
+        let authors = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'"))
+        let sidebarAuthor = try XCTUnwrap(authors.allElementsBoundByIndex.first {
+            $0.isHittable && $0.frame.maxX < discussion.frame.minX
+        })
+        sidebarAuthor.tap()
+        let close = app.buttons["profile-sheet-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.images["user-profile-avatar"].waitForExistence(timeout: 30))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        let detailAuthor = try XCTUnwrap(authors.allElementsBoundByIndex.first {
+            $0.isHittable && $0.frame.minX >= discussion.frame.minX
+        })
+        detailAuthor.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        let avatar = app.images["user-profile-avatar"]
+        XCTAssertTrue(avatar.waitForExistence(timeout: 30))
+        let expandedWidth = avatar.frame.width
+        let scrollView = app.scrollViews.containing(.segmentedControl, identifier: "user-activity-picker").firstMatch
+        XCTAssertTrue(scrollView.exists)
+        addScreenshot(named: "Profile sheet avatar expanded")
+        let start = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.65))
+        start.press(forDuration: 0.1,
+                    thenDragTo: start.withOffset(CGVector(dx: 0, dy: -30)),
+                    withVelocity: XCUIGestureVelocity(rawValue: 60),
+                    thenHoldForDuration: 1)
+        addScreenshot(named: "Profile sheet avatar after a short scroll")
+        XCTAssertLessThan(avatar.frame.width, expandedWidth)
+        XCTAssertGreaterThan(avatar.frame.width, 35)
+        scrollView.swipeUp()
+        scrollView.swipeUp()
+        let name = app.navigationBars["System"].staticTexts["user-profile-name"]
+        XCTAssertTrue(name.exists)
+        XCTAssertLessThan(avatar.frame.width, 35)
+        XCTAssertEqual(avatar.frame.midY, name.frame.midY, accuracy: 2)
+        XCTAssertLessThan(avatar.frame.maxX, name.frame.minX)
+        addScreenshot(named: "Profile sheet avatar collapsed into the navigation bar")
+        for _ in 0..<6 where avatar.frame.width < expandedWidth - 2 {
+            scrollView.swipeDown(velocity: .fast)
+        }
+        XCTAssertEqual(avatar.frame.width, expandedWidth, accuracy: 2)
+        addScreenshot(named: "Profile sheet avatar expanded after returning to the top")
+    }
+
     func testSplitProfileSheetOpensStoriesAndComments() throws {
         try requireSplitNavigationFixture()
         try XCTSkipUnless(ProcessInfo.processInfo.environment["CLAW_UI_TEST_EXPECT_SPLIT"] == "1",
