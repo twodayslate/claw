@@ -11,6 +11,7 @@ import SwiftData
 struct StoryCell: View {
     @Environment(Settings.self) var settings
     @Environment(\.storySelection) private var storySelection
+    @Environment(\.highlightsStorySelection) private var highlightsStorySelection
     
     var story: NewestStory
     
@@ -20,7 +21,7 @@ struct StoryCell: View {
         let contains = viewedItems.contains { element in
             element.short_id == story.short_id && element.isStory
         }
-        let isSelected = storySelection?.wrappedValue?.short_id == story.short_id
+        let isSelected = highlightsStorySelection && storySelection?.wrappedValue?.short_id == story.short_id
         ZStack(alignment: .trailing) {
             Spacer(minLength: 0)// ensure full width
             if !story.url.isEmpty {
