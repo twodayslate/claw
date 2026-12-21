@@ -71,10 +71,17 @@ final class LobstersAvatarLoader {
 
     private func makeTabBarAvatar(from image: UIImage) -> UIImage {
         let size = CGSize(width: 27, height: 27)
+        let bounds = CGRect(origin: .zero, size: size)
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { _ in
-            UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).addClip()
-            image.draw(in: CGRect(origin: .zero, size: size))
+            UIBezierPath(ovalIn: bounds).addClip()
+            image.draw(in: bounds)
+
+            // Tab items extract the image, so draw the border into the bitmap.
+            let border = UIBezierPath(ovalIn: bounds.insetBy(dx: 0.5, dy: 0.5))
+            border.lineWidth = 1
+            UIColor(white: 0.5, alpha: 0.6).setStroke()
+            border.stroke()
         }.withRenderingMode(.alwaysOriginal)
     }
 }

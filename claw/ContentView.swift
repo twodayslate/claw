@@ -147,13 +147,6 @@ struct ContentView: View {
                         if let avatar = lobstersSession.avatarImage {
                             Image(uiImage: avatar)
                                 .renderingMode(.original)
-                                .clipShape(Circle())
-                                .shadow(
-                                    color: .black.opacity(0.28),
-                                    radius: 2,
-                                    x: 0,
-                                    y: 1
-                                )
                         } else {
                             Image(systemName: "person.crop.circle.fill")
                         }
