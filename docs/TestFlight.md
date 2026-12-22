@@ -1,0 +1,84 @@
+# TestFlight publishing
+
+The TestFlight workflow archives and uploads Claw when `master`, the default
+branch, receives a push. It can also be run manually against `master`.
+Pull requests do not publish.
+
+Publishing uses GitHub's standard hosted `xcode-27` macOS runner with Xcode 27.3,
+matching NetUtils. Configuration checks use hosted Ubuntu. Standard hosted
+runners are free for public repositories; see [GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+
+## Credentials and profiles
+
+The `testflight` GitHub environment permits deployments only from `master`.
+It contains these variables:
+
+- `APPSTORE_API_KEY_ID`: App Store Connect team API key ID.
+- `APPSTORE_ISSUER_ID`: App Store Connect team issuer ID.
+
+It contains these secrets:
+
+- `APPSTORE_API_PRIVATE_KEY`: The complete `.p8` private key.
+- `APPSTORE_CERTIFICATES_FILE_BASE64`: The distribution certificate and private
+  key exported as a base64-encoded, password-protected `.p12`.
+- `APPSTORE_CERTIFICATES_PASSWORD`: The `.p12` password.
+
+These team credentials are shared with NetUtils and AFT. Credential rotation
+must update every repository that uses them. Each hosted release runs on a
+fresh VM; the certificate action removes its temporary signing keychain.
+
+The workflow downloads these existing App Store profiles for team `C6L3992RFB`:
+
+| Bundle ID | Profile |
+| --- | --- |
+| `com.twodayslate.claw` | Claw App Store |
+| `com.twodayslate.claw.hottest-widget` | Claw Widget App Store |
+| `com.twodayslate.claw.opener-action` | Claw Action App Store |
+
+Keep all three profiles active and ensure they contain the configured
+distribution certificate and the `group.com.twodayslate.claw` App Group.
+The app and widget also share the existing Keychain access group. The workflow
+downloads profiles; it does not renew them.
+
+`Configuration/TestFlightSigning.xcconfig` applies distribution signing only
+to the app and its extensions. The publishing workflow supplies this override
+to Xcode without changing normal local signing settings.
+
+## Versions and testers
+
+Releases are serialized, with up to 100 pending runs queued without replacing
+one another. GitHub cancels additional runs when that queue is full.
+
+The pinned App Store Connect CLI reads both processed builds and in-flight
+uploads. Each release uses a whole-number build above the highest observed
+iOS build, starting at `1001`. API lookup failures stop publishing, and the
+workflow stops when the next number exceeds `9999`. The number applies to the
+app, widget, and action extension together; the marketing version stays in
+the project.
+
+Uploads wait for processing, attach the commit subject and Actions run link
+as What to Test, and make the build available to the existing **App Store
+Connect Users** internal group. Export compliance comes from the app's existing
+`ITSAppUsesNonExemptEncryption = false` declaration. The upload action leaves
+its optional encryption update unset, avoiding Apple's duplicate-value error.
+External Beta App Review and production App Store submission remain manual.
+
+Failure logs are uploaded as a best-effort artifact. Artifact storage limits
+do not block publishing.
+
+## Validation
+
+```sh
+actionlint -ignore '^unexpected key "queue" for "concurrency" section\.'
+shellcheck scripts/CI/prepare-xcode.sh
+bash -n scripts/CI/prepare-xcode.sh
+python3 -B -m unittest discover -s scripts/CI/tests -v
+plutil -lint Configuration/TestFlightExportOptions.plist
+```
+
+The actionlint exception is needed because version 1.7.12 predates GitHub's
+`concurrency.queue` field. Its custom-label configuration recognizes the hosted
+`xcode-27` image; it does not configure a self-hosted runner.
+
+Archive/export validation does not run the app or contact Lobsters. Run any
+application or integration tests against the documented local Lobsters server.

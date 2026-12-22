@@ -1,0 +1,21 @@
+// Distribution profiles apply only to the app and its two extensions.
+// Normalize dots and hyphens in target names before selecting each setting.
+CLAW_SIGN_STYLE_claw = Manual
+CLAW_SIGN_STYLE_hottest_widgetExtension = Manual
+CLAW_SIGN_STYLE_opener_action = Manual
+CODE_SIGN_STYLE = $(CLAW_SIGN_STYLE_$(TARGET_NAME:c99extidentifier))
+
+CLAW_SIGN_IDENTITY_claw = Apple Distribution
+CLAW_SIGN_IDENTITY_hottest_widgetExtension = Apple Distribution
+CLAW_SIGN_IDENTITY_opener_action = Apple Distribution
+CODE_SIGN_IDENTITY = $(CLAW_SIGN_IDENTITY_$(TARGET_NAME:c99extidentifier))
+
+CLAW_SIGN_TEAM_claw = C6L3992RFB
+CLAW_SIGN_TEAM_hottest_widgetExtension = C6L3992RFB
+CLAW_SIGN_TEAM_opener_action = C6L3992RFB
+DEVELOPMENT_TEAM = $(CLAW_SIGN_TEAM_$(TARGET_NAME:c99extidentifier))
+
+CLAW_SIGN_PROFILE_claw = Claw App Store
+CLAW_SIGN_PROFILE_hottest_widgetExtension = Claw Widget App Store
+CLAW_SIGN_PROFILE_opener_action = Claw Action App Store
+PROVISIONING_PROFILE_SPECIFIER = $(CLAW_SIGN_PROFILE_$(TARGET_NAME:c99extidentifier))
