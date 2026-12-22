@@ -1,0 +1,184 @@
+name: TestFlight
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight-${{ github.ref }}
+  queue: max
+  cancel-in-progress: false
+
+env:
+  XCODE_VERSION: "27.3"
+
+jobs:
+  validate:
+    name: Validate release configuration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Validate workflow and shell scripts
+        run: |
+          # actionlint 1.7.12 predates concurrency.queue (rhysd/actionlint#657).
+          docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color \
+            -ignore '^unexpected key "queue" for "concurrency" section\.'
+          bash -n scripts/CI/prepare-xcode.sh
+          python3 -B -m unittest discover -s scripts/CI/tests -v
+      - name: Validate export options
+        run: python3 -c 'import plistlib; plistlib.load(open("Configuration/TestFlightExportOptions.plist", "rb"))'
+
+  testflight:
+    name: Publish to TestFlight
+    needs: validate
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: xcode-27
+    timeout-minutes: 60
+    environment: testflight
+    env:
+      APPSTORE_APP_ID: "1531645542"
+      APPSTORE_API_KEY_ID: ${{ vars.APPSTORE_API_KEY_ID }}
+      APPSTORE_ISSUER_ID: ${{ vars.APPSTORE_ISSUER_ID }}
+
+    steps:
+      - name: Check publishing credentials
+        env:
+          APPSTORE_API_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+          APPSTORE_CERTIFICATES_FILE_BASE64: ${{ secrets.APPSTORE_CERTIFICATES_FILE_BASE64 }}
+          APPSTORE_CERTIFICATES_PASSWORD: ${{ secrets.APPSTORE_CERTIFICATES_PASSWORD }}
+        run: |
+          for name in APPSTORE_API_KEY_ID APPSTORE_ISSUER_ID APPSTORE_API_PRIVATE_KEY \
+            APPSTORE_CERTIFICATES_FILE_BASE64 APPSTORE_CERTIFICATES_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing testflight environment setting: $name"
+              exit 1
+            fi
+          done
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Use configured Xcode
+        id: xcode
+        uses: maxim-lobanov/setup-xcode@1242409711ff5721add51979e9e11e23ebb7e5a4 # v1
+        with:
+          xcode-version: ${{ env.XCODE_VERSION }}
+
+      - name: Prepare Xcode
+        env:
+          XCODE_APP_PATH: ${{ steps.xcode.outputs.path }}
+        run: bash scripts/CI/prepare-xcode.sh
+
+      - name: Import distribution certificate
+        uses: Apple-Actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7
+        with:
+          p12-file-base64: ${{ secrets.APPSTORE_CERTIFICATES_FILE_BASE64 }}
+          p12-password: ${{ secrets.APPSTORE_CERTIFICATES_PASSWORD }}
+
+      - name: Download app provisioning profile
+        uses: Apple-Actions/download-provisioning-profiles@2126b5f86a0e2863cbf4d2d312112b22b943a594 # v6
+        with:
+          bundle-id: com.twodayslate.claw
+          profile-type: IOS_APP_STORE
+          issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
+          api-key-id: ${{ env.APPSTORE_API_KEY_ID }}
+          api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+
+      - name: Download widget provisioning profile
+        uses: Apple-Actions/download-provisioning-profiles@2126b5f86a0e2863cbf4d2d312112b22b943a594 # v6
+        with:
+          bundle-id: com.twodayslate.claw.hottest-widget
+          profile-type: IOS_APP_STORE
+          issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
+          api-key-id: ${{ env.APPSTORE_API_KEY_ID }}
+          api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+
+      - name: Download action extension provisioning profile
+        uses: Apple-Actions/download-provisioning-profiles@2126b5f86a0e2863cbf4d2d312112b22b943a594 # v6
+        with:
+          bundle-id: com.twodayslate.claw.opener-action
+          profile-type: IOS_APP_STORE
+          issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
+          api-key-id: ${{ env.APPSTORE_API_KEY_ID }}
+          api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+
+      - name: Install App Store Connect CLI
+        uses: rudrankriyam/setup-asc@5358c70a27a3f0d1517604b0f1fdc43e70c1cc4d # v1
+        with:
+          version: 7.17.0
+
+      - name: Set TestFlight build number and release notes
+        id: release
+        shell: bash
+        timeout-minutes: 5
+        env:
+          ASC_BYPASS_KEYCHAIN: "1"
+          ASC_NO_UPDATE: "1"
+          ASC_KEY_ID: ${{ env.APPSTORE_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ env.APPSTORE_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+          ASC_TIMEOUT: 4m
+        run: |
+          # Include processed and in-flight uploads, even when retrying an older run.
+          # Advance the first component to keep a whole-number build above either.
+          number="$(
+            asc builds next-build-number --app "$APPSTORE_APP_ID" --platform IOS --output json |
+              python3 -c 'import json, sys; latest = json.load(sys.stdin)["latestObservedBuildNumber"]; print(max(1000, int(latest.split(".")[0]) if latest else 0) + 1)'
+          )"
+          if ((number > 9999)); then
+            echo "::error::TestFlight build number range exhausted; update the build numbering strategy."
+            exit 1
+          fi
+          echo "build_number=$number" >> "$GITHUB_OUTPUT"
+          {
+            echo 'notes<<CLAW_RELEASE_NOTES'
+            git log -1 --format='%h %s'
+            echo "Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo CLAW_RELEASE_NOTES
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build signed IPA
+        id: signed-build
+        uses: Apple-Actions/xcodebuild@082b0cef7dd252ee247a2b40358ba5cbe992fad7 # v1
+        with:
+          project: claw.xcodeproj
+          scheme: claw
+          sdk: iphoneos
+          destination: generic/platform=iOS
+          action: archive
+          archive-path: .build/Archives/Claw.xcarchive
+          export-options-plist: Configuration/TestFlightExportOptions.plist
+          build-number: ${{ steps.release.outputs.build_number }}
+          extra-arguments: -xcconfig Configuration/TestFlightSigning.xcconfig -skipMacroValidation
+          disable-automatic-package-resolution: "false"
+          output-formatter: ""
+
+      - name: Upload app to TestFlight
+        uses: Apple-Actions/upload-testflight-build@665328adbecbc3ad929d3da710696d928b8a7ba9 # v5
+        with:
+          app-path: ${{ steps.signed-build.outputs.ipa-path }}
+          issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
+          api-key-id: ${{ env.APPSTORE_API_KEY_ID }}
+          api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+          release-notes: ${{ steps.release.outputs.notes }}
+          # Info.plist declares encryption compliance; a duplicate API update fails.
+          wait-for-processing: "true"
+          backend: appstore-api
+          groups: App Store Connect Users
+
+      - name: Upload release logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        continue-on-error: true
+        with:
+          name: testflight-build-logs
+          include-hidden-files: true
+          path: .build/*.log
+          if-no-files-found: ignore

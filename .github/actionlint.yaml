@@ -1,0 +1,3 @@
+self-hosted-runner:
+  # actionlint's custom-label setting; xcode-27 is a GitHub-hosted image.
+  labels: [xcode-27]

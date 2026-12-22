@@ -3,6 +3,11 @@ A [Lobsters](https://lobste.rs) Reader
 
 Read trending tech, science, programming, and startup news from Lobsters (lobste.rs) with the only Lobsters Reader written in SwiftUI. Lobsters is a computing-focused community centered around link aggregation and discussion.
 
+## Releasing
+
+[Pushes to `master` publish to TestFlight](docs/TestFlight.md) using GitHub-hosted
+macOS runners and the protected `testflight` environment.
+
 
 ## Development
 
