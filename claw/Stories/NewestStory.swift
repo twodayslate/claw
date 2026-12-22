@@ -12,7 +12,7 @@ struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
     var short_id_url: String
     var created_at: String
     var title: String
-    var url: String
+    @NullableStoryURL var url: String
     var score: Int
     var score_is_hidden: Bool? = nil
     var score_is_unavailable: Bool? = nil
@@ -47,5 +47,24 @@ struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
 extension NewestStory: Equatable {
     static func == (lhs: NewestStory, rhs: NewestStory) -> Bool {
         return lhs.id == rhs.id
+    }
+}
+
+// Lobsters sends null for text posts. Keep the empty string used by HTML feeds and the widget cache.
+@propertyWrapper
+struct NullableStoryURL: Codable, Hashable {
+    var wrappedValue: String
+
+    init(wrappedValue: String) {
+        self.wrappedValue = wrappedValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        wrappedValue = value.decodeNil() ? "" : try value.decode(String.self)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try wrappedValue.encode(to: encoder)
     }
 }
