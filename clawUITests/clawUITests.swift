@@ -220,6 +220,67 @@ class clawUITests: XCTestCase {
             thenDragTo: origin.withOffset(CGVector(dx: app.frame.width * end, dy: y)))
     }
 
+    func testProfileStorySwipeVoteUpdatesScoreAndSurvivesActivityChanges() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let base = try localBaseURL()
+        let storyID = try localStoryID()
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        try openLocalStory(storyID, in: app)
+        let headerVote = app.buttons["story-vote-\(storyID)"]
+        XCTAssertTrue(headerVote.waitForExistence(timeout: 20))
+        let initialUpvoted = headerVote.label == "Remove upvote"
+        let initialScore = try XCTUnwrap(Int(headerVote.staticTexts.firstMatch.label))
+        app.buttons["Close"].tap()
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 20))
+        let title = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+        for _ in 0..<12 where !title.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(title.isHittable)
+        let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+        let swipe = app.buttons["swipe-vote"]
+        func revealVote() {
+            title.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1,
+                thenDragTo: title.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
+            XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        }
+        func assertVote(upvoted: Bool, score: Int) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+                format: "label == %@ AND enabled == true", upvoted ? "Unvote" : "Upvote"), object: swipe)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+            XCTAssertTrue(row.matching(NSPredicate(format: "label == %@", String(score)))
+                .firstMatch.waitForExistence(timeout: 20))
+            XCTAssertFalse(app.alerts["Error!"].exists)
+        }
+
+        revealVote()
+        swipe.tap()
+        revealVote()
+        let changedScore = initialScore + (initialUpvoted ? -1 : 1)
+        assertVote(upvoted: !initialUpvoted, score: changedScore)
+        captureGesture(initialUpvoted ? "Profile swipe vote — unvoted" : "Profile swipe vote — upvoted", in: app)
+
+        // Recreate the rows to verify the profile model owns the confirmed state.
+        let activity = app.segmentedControls["user-activity-picker"]
+        activity.buttons["Comments"].tap()
+        activity.buttons["Stories"].tap()
+        revealVote()
+        assertVote(upvoted: !initialUpvoted, score: changedScore)
+        swipe.tap()
+        revealVote()
+        assertVote(upvoted: initialUpvoted, score: initialScore)
+        captureGesture(initialUpvoted ? "Profile swipe vote — upvoted" : "Profile swipe vote — unvoted", in: app)
+    }
+
     func testStorySwipeVoteStaysInSyncWithHeader() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         let app = configuredApplication()

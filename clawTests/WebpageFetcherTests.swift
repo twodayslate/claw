@@ -1703,6 +1703,57 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testConfirmedProfileStoryInteractionsKeepLoadedPagesAndPagingCursor() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let stories = UserStoryFetcher(username: "test", pageLoader: loader)
+        let firstPage = (0..<25).map { index in
+            var story = NewestStory.placeholder
+            story.short_id = "profile-\(index)"
+            return story
+        }
+        var lastStory = NewestStory.placeholder
+        lastStory.short_id = "profile-page-two"
+        lastStory.score = 10
+        var requests = 0
+        WebpageURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(url.host ?? ""))
+            requests += 1
+            let page = url.path.contains("/page/2") ? [lastStory] : firstPage
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    try JSONEncoder().encode(page))
+        }
+        try await stories.loadIfEmpty()
+        try await stories.more(try XCTUnwrap(stories.items.last))
+        let loadedIDs = stories.items.map(\.id)
+        let cursor = stories.page
+        XCTAssertEqual(loadedIDs.count, 26)
+
+        stories.confirmInteraction(.save, shortID: lastStory.id, enabled: true)
+        stories.confirmInteraction(.hide, shortID: lastStory.id, enabled: true)
+        stories.confirmInteraction(.vote, shortID: lastStory.id, enabled: true)
+        stories.confirmInteraction(.vote, shortID: lastStory.id, enabled: true)
+        let voted = try XCTUnwrap(stories.items.last)
+        XCTAssertEqual(voted.score, 11, "The public profile initially has no per-account vote state")
+        XCTAssertEqual(voted.swipeState, StorySwipeState(upvoted: true, saved: true, hidden: true))
+        XCTAssertEqual(voted.id, lastStory.id)
+        XCTAssertNotEqual(voted, lastStory, "SwiftUI must recognize changed values with the same story identity")
+        stories.confirmInteraction(.vote, shortID: lastStory.id, enabled: false)
+        XCTAssertEqual(stories.items.last?.score, 10)
+        stories.clearConfirmedInteractions()
+        XCTAssertEqual(stories.items.last?.swipeState, StorySwipeState())
+        XCTAssertEqual(stories.items.last?.score, 10, "Changing accounts must retain the public score")
+        XCTAssertEqual(stories.items.map(\.id), loadedIDs)
+        XCTAssertEqual(stories.page, cursor)
+        XCTAssertEqual(requests, 2, "Confirmed actions must preserve loaded pages without reloading page one")
+    }
+
+    @MainActor
     func testCancelledProfileActivityRequestsDoNotFail() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PendingWebpageURLProtocol.self]

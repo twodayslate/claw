@@ -13,6 +13,34 @@ final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
         self.pageLoader = pageLoader
     }
 
+    func confirmInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String, enabled: Bool) {
+        guard let index = items.firstIndex(where: { $0.short_id == shortID }) else { return }
+        var story = items[index]
+        switch interaction {
+        case .vote:
+            if story.user_upvoted != enabled, story.score_is_hidden != true, story.score_is_unavailable != true {
+                story.score += enabled ? 1 : -1
+            }
+            story.user_upvoted = enabled
+        case .save:
+            story.user_saved = enabled
+        case .hide:
+            story.user_hidden = enabled
+        }
+        // Update the loaded row without replacing the profile's pagination or navigation.
+        items[index] = story
+    }
+
+    func clearConfirmedInteractions() {
+        items = items.map { item in
+            var story = item
+            story.user_upvoted = nil
+            story.user_saved = nil
+            story.user_hidden = nil
+            return story
+        }
+    }
+
     override func load() async throws {
         guard !isLoading else {
             return

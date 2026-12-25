@@ -7,6 +7,7 @@ enum UserActivity: Hashable {
 struct UserActivityView: View {
     @ObservedObject var stories: UserStoryFetcher
     @ObservedObject var comments: UserCommentFetcher
+    @EnvironmentObject private var session: LobstersSession
     let activity: UserActivity
     @Binding var error: Error?
 
@@ -25,7 +26,9 @@ struct UserActivityView: View {
                 } else {
                     ForEach(stories.items) { story in
                         VStack(spacing: 0) {
-                            StoryListCellView(story: story)
+                            StoryListCellView(story: story, onInteractionConfirmed: { interaction, enabled in
+                                stories.confirmInteraction(interaction, shortID: story.short_id, enabled: enabled)
+                            })
                                 .task {
                                     do { try await stories.more(story) }
                                     catch is CancellationError { return }
@@ -57,6 +60,7 @@ struct UserActivityView: View {
                 }
             }
         }
+        .onChange(of: session.username) { stories.clearConfirmedInteractions() }
     }
 
     private func empty(_ title: LocalizedStringKey, systemImage: String) -> some View {

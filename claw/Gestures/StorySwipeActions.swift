@@ -5,6 +5,7 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
     let story: S
     let allowsAccountActions: Bool
     let voteAction: (() -> Void)?
+    let onInteractionConfirmed: ((LobstersSession.StoryInteraction, Bool) -> Void)?
     @EnvironmentObject private var session: LobstersSession
     @EnvironmentObject private var store: StoreKitModel
     @State private var confirmedState: StorySwipeState?
@@ -77,6 +78,7 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
                 case .hide: updated.hidden = enabled
                 }
                 confirmedState = updated
+                onInteractionConfirmed?(interaction, enabled)
             } catch is CancellationError {
                 return
             } catch {
@@ -89,10 +91,11 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
 extension View {
     @ViewBuilder
     func storySwipeActions<S: GenericStory>(_ story: S, allowsAccountActions: Bool = true,
-                                            voteAction: (() -> Void)? = nil) -> some View {
+                                            voteAction: (() -> Void)? = nil,
+                                            onInteractionConfirmed: ((LobstersSession.StoryInteraction, Bool) -> Void)? = nil) -> some View {
         if #available(iOS 27.0, *) {
             modifier(StorySwipeActions(story: story, allowsAccountActions: allowsAccountActions,
-                voteAction: voteAction))
+                voteAction: voteAction, onInteractionConfirmed: onInteractionConfirmed))
         } else {
             self
         }

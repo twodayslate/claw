@@ -51,12 +51,6 @@ struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
     }
 }
 
-extension NewestStory: Equatable {
-    static func == (lhs: NewestStory, rhs: NewestStory) -> Bool {
-        return lhs.id == rhs.id
-    }
-}
-
 // Lobsters sends null for text posts. Keep the empty string used by HTML feeds and the widget cache.
 @propertyWrapper
 struct NullableStoryURL: Codable, Hashable {

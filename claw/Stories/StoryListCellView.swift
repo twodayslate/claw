@@ -17,6 +17,7 @@ public class ObservableActiveSheet: ObservableObject {
 
 struct StoryListCellView: View {
     var story: NewestStory
+    var onInteractionConfirmed: ((LobstersSession.StoryInteraction, Bool) -> Void)? = nil
     @Environment(Settings.self) var settings
     @Environment(\.storySelection) private var storySelection
     @Environment(\.highlightsStorySelection) private var highlightsStorySelection
@@ -65,7 +66,7 @@ struct StoryListCellView: View {
         }
         .accessibilityIdentifier("story-row-\(story.short_id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .storySwipeActions(story)
+        .storySwipeActions(story, onInteractionConfirmed: onInteractionConfirmed)
         .onTapGesture(count: 1, perform: {
             if let profileSheetNavigation {
                 profileSheetNavigation.open(.story(story))
