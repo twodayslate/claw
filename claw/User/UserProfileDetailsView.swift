@@ -206,6 +206,8 @@ struct UserProfilePlaceholder: View {
         }
         .redacted(reason: .placeholder)
         .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .accessibilityRepresentation {
+            Text("Loading profile")
+        }
     }
 }
