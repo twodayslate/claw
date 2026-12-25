@@ -156,3 +156,58 @@ private struct UserProfileRow<Content: View>: View {
         }
     }
 }
+
+struct UserProfilePlaceholder: View {
+    let avatarSize: CGFloat
+    let avatarPadding: CGFloat
+
+    private static let placeholderUser = NewestUser(
+        username: "username",
+        created_at: "2020-01-01T00:00:00.000Z",
+        is_admin: false,
+        about: "",
+        is_moderator: false,
+        karma: 100,
+        avatar_url: "",
+        invited_by_user: nil,
+        github_username: nil,
+        twitter_username: nil,
+        keybase_signatures: nil,
+        profile: UserProfileDetails(
+            status: "Active",
+            storyCount: 10,
+            commentCount: 100,
+            mostCommonTag: "programming"
+        )
+    )
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Image(systemName: "person.circle.fill")
+                .resizable()
+                .frame(width: avatarSize, height: avatarSize)
+                .overlay(
+                    Circle().stroke(
+                        Color(UIColor.separator),
+                        lineWidth: max(1, avatarSize * 0.03)
+                    )
+                )
+                .clipShape(Circle())
+                .shadow(radius: avatarSize * 0.05)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, avatarPadding)
+
+            UserProfileDetailsView(user: Self.placeholderUser)
+            // Native text lets SwiftUI redact the About placeholder too.
+            UserProfileRow("About") {
+                Text(verbatim: "Profile information will appear here.")
+                    .font(style: .body)
+            }
+        }
+        .redacted(reason: .placeholder)
+        .allowsHitTesting(false)
+        .accessibilityRepresentation {
+            Text("Loading profile")
+        }
+    }
+}
