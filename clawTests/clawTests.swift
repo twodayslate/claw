@@ -1879,6 +1879,32 @@ class clawTests: XCTestCase {
                 }
             }
 
+            // Another webpage can change the account while the action client
+            // retains a document whose class already matches the next request.
+            let otherClient = LobstersWebViewClient(dataStore: dataStore)
+            for interaction in [LobstersSession.StoryInteraction.save, .hide] {
+                for desired in [true, false] {
+                    _ = try await session.performStoryInteraction(interaction, desiredState: desired,
+                        shortID: fixtureID, commentsURL: storyURL)
+                    _ = try await otherClient.load(storyURL, refresh: true)
+                    let external = try await otherClient.callAsyncJavaScript(LobstersWebActions.storyFormAction,
+                        arguments: ["shortID": fixtureID, "kind": interaction.rawValue,
+                                    "cssClass": interaction.cssClass, "desiredState": !desired])
+                    XCTAssertEqual(external as? Bool, !desired)
+                    let changedPage = try await pageLoader.load(storyURL)
+                    let changed = try StoryHTMLParser.parse(changedPage.html, pageURL: storyURL)
+                    XCTAssertEqual(interaction == .save ? changed.user_saved : changed.user_hidden, !desired)
+
+                    let confirmed = try await session.performStoryInteraction(interaction, desiredState: desired,
+                        shortID: fixtureID, commentsURL: storyURL)
+                    XCTAssertEqual(confirmed, desired)
+                    let persistedPage = try await pageLoader.load(storyURL)
+                    let persisted = try StoryHTMLParser.parse(persistedPage.html, pageURL: storyURL)
+                    XCTAssertEqual(interaction == .save ? persisted.user_saved : persisted.user_hidden, desired,
+                                   "\(interaction) must persist after another client changes the account")
+                }
+            }
+
             try await deleteFixtureStory(
                 fixtureID,
                 in: feedClient,

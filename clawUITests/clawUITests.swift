@@ -719,6 +719,122 @@ class clawUITests: XCTestCase {
         }
     }
 
+    func testStorySaveAndUnhideAfterAnotherClientChangesState() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let original = try storyActionState()
+        let originalVote = try feedSwipeVoteFixture(blocked: false)
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden)
+            _ = try self.feedSwipeVoteFixture(blocked: false, upvoted: originalVote.upvoted)
+        }
+        _ = try storyActionState(saved: true, hidden: false)
+        app.launchArguments += ["-tabBarMinimizePreference", "never",
+            "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let votes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+        func waitForVote(upvoted: Bool) -> XCUIElement {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                votes.allElementsBoundByIndex.contains {
+                    $0.isHittable && $0.isEnabled && $0.label == (upvoted ? "Remove upvote" : "Upvote")
+                }
+            }, object: app)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+            return votes.allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled } ?? votes.firstMatch
+        }
+        // Prime retained WebKit without creating native save/hide confirmations.
+        waitForVote(upvoted: originalVote.upvoted).tap()
+        _ = waitForVote(upvoted: !originalVote.upvoted)
+        _ = try storyActionState(saved: false, hidden: true)
+        let scroll = app.scrollViews.containing(.any, identifier: "story-title-\(storyID)").firstMatch
+        XCTAssertTrue(scroll.exists)
+        scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).press(
+            forDuration: 0.1,
+            thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        let titles = app.descendants(matching: .any).matching(identifier: "story-title-\(storyID)")
+        var header: XCUIElement {
+            titles.allElementsBoundByIndex.first { $0.isHittable } ?? titles.firstMatch
+        }
+        let save = app.buttons["swipe-save"]
+        let hide = app.buttons["swipe-hide"]
+        func reveal(saveLabel: String? = nil, hideLabel: String? = nil) {
+            // Reopen a presentation created before its native model refresh completed.
+            for _ in 0..<12 {
+                swipeGesturePreview(header, from: 0.95, to: 0.4, in: app)
+                XCTAssertTrue(save.waitForExistence(timeout: 5))
+                if save.isEnabled && hide.isEnabled &&
+                    (saveLabel == nil || save.label == saveLabel) &&
+                    (hideLabel == nil || hide.label == hideLabel) { return }
+                app.staticTexts["No comments"].tap()
+            }
+            XCTFail("The refreshed story actions did not become available")
+        }
+        reveal(saveLabel: "Save", hideLabel: "Unhide")
+        save.tap()
+        reveal(saveLabel: "Unsave")
+        hide.tap()
+        reveal(hideLabel: "Hide")
+        let persisted = try storyActionState()
+        app.buttons["Close"].tap()
+        try openLocalStory(storyID, in: app)
+        _ = waitForVote(upvoted: !originalVote.upvoted)
+        reveal()
+        captureGesture("Reopened story — server saved \(persisted.saved), hidden \(persisted.hidden)", in: app)
+        XCTAssertTrue(persisted.saved, "Save must persist after another client unsaves the story")
+        XCTAssertFalse(persisted.hidden, "Unhide must persist after another client hides the story")
+        XCTAssertEqual(save.label, "Unsave")
+        XCTAssertEqual(hide.label, "Hide")
+    }
+
+    private struct StoryActionState: Decodable {
+        let saved: Bool
+        let hidden: Bool
+    }
+
+    private final class StoryActionStateResponse: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<StoryActionState, Error>?
+        func store(_ result: Result<StoryActionState, Error>) {
+            lock.lock()
+            defer { lock.unlock() }
+            self.result = result
+        }
+        func value() throws -> StoryActionState {
+            lock.lock()
+            defer { lock.unlock() }
+            return try XCTUnwrap(result).get()
+        }
+    }
+
+    private func storyActionState(saved: Bool? = nil, hidden: Bool? = nil) throws -> StoryActionState {
+        var url = try XCTUnwrap(URLComponents(url: localBaseURL(), resolvingAgainstBaseURL: true))
+        url.path = "/_claw_test/story_action_state"
+        url.queryItems = [URLQueryItem(name: "story_id", value: try localStoryID())]
+        if let saved { url.queryItems?.append(URLQueryItem(name: "saved", value: String(saved))) }
+        if let hidden { url.queryItems?.append(URLQueryItem(name: "hidden", value: String(hidden))) }
+        var request = URLRequest(url: try XCTUnwrap(url.url))
+        if saved != nil || hidden != nil { request.httpMethod = "POST" }
+        let response = StoryActionStateResponse()
+        let completed = expectation(description: "Read or change the local story action state")
+        URLSession.shared.dataTask(with: request) { data, urlResponse, error in
+            response.store(Result {
+                if let error { throw error }
+                guard (urlResponse as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                return try JSONDecoder().decode(StoryActionState.self, from: data ?? Data())
+            })
+            completed.fulfill()
+        }.resume()
+        wait(for: [completed], timeout: 10)
+        return try response.value()
+    }
+
     func testStorySaveAndHideConfirmationsSurviveHeaderVotes() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         try setStoryActionSnapshotHeld(false)

@@ -13,6 +13,7 @@ enum LobstersWebActions {
     """
 
     static let storyFormAction = """
+    // The session loads a fresh document before resolving save/hide state.
     const story = document.getElementById('story_' + shortID);
     if (!story) throw new Error('Story not found');
     if (story.classList.contains(cssClass) === desiredState) return desiredState;

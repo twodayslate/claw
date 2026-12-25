@@ -190,12 +190,20 @@ right and reply on the left, with full swipes disabled. Story sharing also offer
 the submitted URL and its archive URL; comments can share or expand/collapse.
 Voting, saving, hiding, and replying require a signed-in supporter account and
 use the current Lobsters webpage controls. Sharing and collapsing work signed out.
+Save and Hide refresh their webpage first so changes from another client are
+respected, including Unsave and Unhide. Votes continue to reuse the loaded page.
 The app continues to support iOS 26; gesture settings and swipe actions require iOS 27.
 
 `testStorySaveAndHideConfirmationsSurviveHeaderVotes` uses the local rate-limit
 fixture's `/_claw_test/story_action_snapshot` control to hold the native detail's
 save/hide fields stale while real WebKit actions and vote refreshes continue. This verifies that confirmed
 save/hide labels survive independent header votes until their model fields catch up.
+
+`testStorySaveAndUnhideAfterAnotherClientChangesState` uses the fixture's
+`/_claw_test/story_action_state` control to unsave and hide a story outside Claw.
+After refreshing, it performs Save and Unhide, verifies the server state, and
+reopens the story to check persistence. The session integration test also covers
+the reverse Unsave and Hide actions through a second authenticated webpage.
 
 `testFeedSwipeVoteMatchesDisplayedActionWhenRefreshFails` uses the fixture's
 `/_claw_test/feed_swipe_vote` control to fail native feed refreshes while detail

@@ -6,6 +6,33 @@ class ClawRateLimitFixture
   end
 
   def call(env)
+    # Simulate another client changing the same account's saved/hidden state.
+    if env["PATH_INFO"] == "/_claw_test/story_action_state"
+      params = Rack::Request.new(env).params
+      state = Rails.application.executor.wrap do
+        story = Story.find_by!(short_id: params.fetch("story_id"))
+        user = User.find_by!(username: "test")
+        if env["REQUEST_METHOD"] == "POST"
+          if params.key?("saved")
+            if params["saved"] == "true"
+              SavedStory.save_story_for_user(story.id, user.id)
+            else
+              SavedStory.where(story: story, user: user).delete_all
+            end
+          end
+          if params.key?("hidden")
+            if params["hidden"] == "true"
+              HiddenStory.hide_story_for_user(story, user)
+            else
+              HiddenStory.unhide_story_for_user(story, user)
+            end
+          end
+        end
+        {saved: SavedStory.exists?(story: story, user: user), hidden: HiddenStory.exists?(story: story, user: user)}
+      end
+      return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(state)]]
+    end
+
     # Fail native feed refreshes while real detail and WebKit actions continue.
     # The control also reads/restores the disposable account's fixture vote.
     feed_failure_path = Rails.root.join("tmp/claw-feed-swipe-vote")

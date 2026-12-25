@@ -195,12 +195,12 @@ final class LobstersWebViewClient: NSObject {
     }
 
     @discardableResult
-    func load(_ url: URL, timeout: Duration = .seconds(15)) async throws -> URL {
+    func load(_ url: URL, refresh: Bool = false, timeout: Duration = .seconds(15)) async throws -> URL {
         guard configurationProvider.isLobstersURL(url) else {
             throw ClientError.unsupportedURL
         }
 
-        if currentURL == url,
+        if !refresh, currentURL == url,
            Self.hasLoadedPage(
                targetURL: targetURL,
                currentURL: currentURL,
@@ -210,10 +210,10 @@ final class LobstersWebViewClient: NSObject {
         }
 
         let navigation: WKNavigation
-        if targetURL == url, let activeNavigation {
+        if !refresh, targetURL == url, let activeNavigation {
             navigation = activeNavigation
         } else {
-            navigation = try startNavigation(to: url)
+            navigation = try startNavigation(to: url, refresh: refresh)
         }
         return try await wait(for: navigation, timeout: timeout)
     }
@@ -386,10 +386,12 @@ final class LobstersWebViewClient: NSObject {
     }
 
     @discardableResult
-    private func startNavigation(to url: URL) throws -> WKNavigation {
+    private func startNavigation(to url: URL, refresh: Bool = false) throws -> WKNavigation {
         targetURL = url
         webView.configuration.preferences.inactiveSchedulingPolicy = .none
-        guard let navigation = webView.load(URLRequest(url: url)) else {
+        let request = URLRequest(url: url,
+            cachePolicy: refresh ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy)
+        guard let navigation = webView.load(request) else {
             throw ClientError.navigationFailed
         }
         activeNavigation = navigation

@@ -385,7 +385,9 @@ final class LobstersSession: ObservableObject {
         }
         return try await perform(action) {
             let generation = try authenticatedGeneration()
-            try await ensureStoryPage(shortID: shortID, commentsURL: commentsURL)
+            // Saved/hidden state and form actions may have changed in another client.
+            try await ensureStoryPage(shortID: shortID, commentsURL: commentsURL,
+                                      refresh: interaction != .vote)
             guard isCurrentSession(generation) else { throw SessionError.signedOut }
             let desired: Bool
             if let desiredState {
@@ -860,16 +862,17 @@ final class LobstersSession: ObservableObject {
 
     private func ensureStoryPage(
         shortID: String,
-        commentsURL: URL?
+        commentsURL: URL?,
+        refresh: Bool = false
     ) async throws {
-        if !storyWebClient.isLoading,
+        if !refresh, !storyWebClient.isLoading,
            APIConfiguration.shared.isLobstersURL(storyWebClient.currentURL),
            (try? await pageContainsStory(shortID)) == true {
             return
         }
 
         _ = try await storyWebClient.load(
-            storyURL(shortID: shortID, commentsURL: commentsURL)
+            storyURL(shortID: shortID, commentsURL: commentsURL), refresh: refresh
         )
         guard try await pageContainsStory(shortID) else {
             throw SessionError.storyPageUnavailable
