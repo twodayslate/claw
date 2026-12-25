@@ -14,7 +14,14 @@ private let storyTimestampFormatter: DateFormatter = {
     return formatter
 }()
 
+struct StorySwipeState: Equatable {
+    var upvoted: Bool? = nil
+    var saved: Bool? = nil
+    var hidden: Bool? = nil
+}
+
 protocol GenericStory: Codable, Hashable, Identifiable {
+    var swipeState: StorySwipeState { get }
     var id: String { get }
     var short_id: String { get }
     var short_id_url: String { get }

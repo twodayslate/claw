@@ -64,6 +64,7 @@ struct HottestView: View {
                     }
                 }
             }
+            .clawSwipeActionsContainer()
             .task {
                 guard observableSheet.sheet == nil else {
                     return

@@ -172,6 +172,26 @@ The native loader and WebKit document navigations share process-local pacing
 and HTTP 429 cooldown handling. Profile images, WebKit subresources, and the widget's separate
 process are not covered by a single global request budget.
 
+### Swipe gestures (iOS 27 and later)
+
+Open **Settings → Layout → Gestures**, select **Stories** or **Comments**, and
+choose short and long swipe actions in both directions. Swipe the interactive
+sample to preview the current settings without performing any actions or changing
+the sample. On stories and comments, a short swipe reveals buttons and a full
+swipe performs the configured long action. **None** disables a
+slot, and **Reset Gestures to Defaults** restores all eight preferences.
+Layout, Comment Colors, and Gestures share the same preview styling. Layout shows
+multiple loaded Hottest stories when available, with placeholders as a fallback.
+Gesture samples reflect the selected story layout, text size, and comment colors.
+
+Stories default to vote/unvote and share the Lobsters URL on the right, and
+save/unsave and hide/unhide on the left. Comments default to vote/unvote on the
+right and reply on the left, with full swipes disabled. Story sharing also offers
+the submitted URL and its archive URL; comments can share or expand/collapse.
+Voting, saving, hiding, and replying require a signed-in supporter account and
+use the current Lobsters webpage controls. Sharing and collapsing work signed out.
+The app continues to support iOS 26; gesture settings and swipe actions require iOS 27.
+
 ### Nightly compatibility tests
 
 The Build and Integration Test workflow checks `lobsters/lobsters` nightly at

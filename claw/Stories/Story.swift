@@ -34,6 +34,12 @@ struct Story: GenericStory, Codable, Hashable, Identifiable {
     var comments_unavailable: Bool? = nil
     var user_upvoted: Bool = false
     var can_comment: Bool = false
+    var user_saved: Bool? = nil
+    var user_hidden: Bool? = nil
+
+    var swipeState: StorySwipeState {
+        StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden)
+    }
     
     var sorted_comments: [CommentStructure] {
         var ans = [CommentStructure]()

@@ -75,6 +75,7 @@ struct SettingsView: View {
                                 Text(settings.commentColorScheme.name).foregroundColor(.gray)
                             }
                         })
+                        .accessibilityIdentifier("comment-color-settings")
 
                         HStack {
                             SettingsTextSizeSlider()
@@ -84,6 +85,12 @@ struct SettingsView: View {
             }
             Section {
                 SettingsLayoutSlider()
+                if #available(iOS 27.0, *) {
+                    NavigationLink(destination: GestureSettingsView()) {
+                        SettingsIconLabel(background: settings.accentColor, systemImage: "hand.draw.fill", text: "Gestures")
+                    }
+                    .accessibilityIdentifier("gesture-settings")
+                }
             } header: {
                 Text("Layout").font(style: .footnote)
             }

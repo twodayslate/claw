@@ -119,6 +119,7 @@ struct StoryView: View {
                                     toggleStoryVote(currentState: story.user_upvoted)
                                 }
                             )
+                            .storySwipeActions(story, allowsAccountActions: canVote)
                             .id(0)
                             .environmentObject(urlToOpen)
                             .environmentObject(observableSheet)
@@ -207,6 +208,7 @@ struct StoryView: View {
                     }
                 }
             }
+            .clawSwipeActionsContainer()
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y + geometry.contentInsets.top > 0
             } action: { _, isScrolled in
@@ -378,7 +380,17 @@ struct StoryView: View {
         }, highlightedCommentID: highlightedCommentID, rootDepth: rootDepth,
             composerContent: canInteract ? { mode in makeCommentComposer(mode) } : nil,
             willPresentComposer: { commentDraft = nil },
-            continuationContent: makeCommentThread)
+            continuationContent: makeCommentThread,
+            swipeActionEnabled: { action, comment in
+                guard canInteract, lobstersSession.activeAction == nil, activeCommentActionID == nil else { return false }
+                switch action {
+                case .vote: return comment.can_vote == true
+                case .reply: return comment.can_reply == true
+                default: return false
+                }
+            }, performSwipeAction: { action, comment in
+                if action == .vote { toggleCommentVote(comment) }
+            })
         .padding(.bottom)
     }
 
@@ -560,6 +572,7 @@ private struct StoryCommentThreadView<Content: View>: View {
                     description: Text("This comment could not be found in the discussion."))
             }
         }
+        .clawSwipeActionsContainer()
         .navigationTitle("Thread")
         .navigationBarTitleDisplayMode(.inline)
     }

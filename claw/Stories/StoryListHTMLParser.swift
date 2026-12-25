@@ -113,7 +113,10 @@ struct StoryListHTMLParser {
             comments_url: commentsURL.absoluteString,
             submitter_user: fields.submitter,
             user_is_author: fields.userIsAuthor,
-            tags: fields.tags
+            tags: fields.tags,
+            user_upvoted: fields.userUpvoted,
+            user_saved: element.hasClass("saved"),
+            user_hidden: element.hasClass("hidden")
         )
     }
 }

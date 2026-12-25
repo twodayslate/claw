@@ -93,7 +93,9 @@ struct StoryHTMLParser {
             comments: comments,
             comments_unavailable: commentsUnavailable,
             user_upvoted: fields.userUpvoted,
-            can_comment: canComment
+            can_comment: canComment,
+            user_saved: storyElement.hasClass("saved"),
+            user_hidden: storyElement.hasClass("hidden")
         )
     }
 

@@ -65,6 +65,7 @@ struct StoryListCellView: View {
         }
         .accessibilityIdentifier("story-row-\(story.short_id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .storySwipeActions(story)
         .onTapGesture(count: 1, perform: {
             if let profileSheetNavigation {
                 profileSheetNavigation.open(.story(story))

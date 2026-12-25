@@ -105,6 +105,7 @@ struct UserView: View {
 
             }
         }
+        .clawSwipeActionsContainer()
         .onScrollGeometryChange(for: CGFloat.self, of: { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         }) { _, offset in

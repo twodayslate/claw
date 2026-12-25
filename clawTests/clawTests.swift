@@ -14,6 +14,55 @@ import SwiftUI
 
 class clawTests: XCTestCase {
 
+    @MainActor
+    func testSwipePreferencesPersistAndKeepStoriesSeparateFromComments() throws {
+        let name = "claw.tests.swipes.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let stories = SwipePreferences(scope: .stories, store: defaults)
+        let comments = SwipePreferences(scope: .comments, store: defaults)
+        XCTAssertEqual(stories.rightShort, .vote)
+        XCTAssertEqual(stories.rightLong, .shareLobsters)
+        XCTAssertEqual(stories.leftShort, .save)
+        XCTAssertEqual(stories.leftLong, .hide)
+        XCTAssertEqual(comments.rightShort, .vote)
+        XCTAssertEqual(comments.rightLong, .none)
+        XCTAssertEqual(comments.leftShort, .reply)
+        XCTAssertEqual(comments.leftLong, .none)
+        stories.rightShort = .none
+        stories.leftLong = .shareCache
+        let restored = SwipePreferences(scope: .stories, store: defaults)
+        XCTAssertEqual(restored.rightShort, .none)
+        XCTAssertEqual(restored.leftLong, .shareCache)
+        XCTAssertEqual(comments.rightShort, .vote)
+        XCTAssertEqual(comments.leftLong, .none)
+    }
+
+    func testSwipeFullActionComesFirstAndNoneAndDuplicatesDoNotCreateButtons() {
+        XCTAssertEqual(SwipePreferences.orderedActions(short: .vote, long: .shareLobsters), [.shareLobsters, .vote])
+        XCTAssertEqual(SwipePreferences.orderedActions(short: .reply, long: .none), [.reply])
+        XCTAssertEqual(SwipePreferences.orderedActions(short: .none, long: .hide), [.hide])
+        XCTAssertEqual(SwipePreferences.orderedActions(short: .save, long: .save), [.save])
+        XCTAssertTrue(SwipePreferences.orderedActions(short: .none, long: .none).isEmpty)
+    }
+
+    func testStoryParsersRetainAuthenticatedSwipeState() throws {
+        let html = """
+        <ol class="stories"><li class="story upvoted saved hidden" data-shortid="swipe1">
+          <span class="link"><a class="u-url" href="https://example.com">Swipe fixture</a></span>
+          <div class="voters"><a class="upvoter">4</a></div>
+          <span class="comments_label"><a href="/s/swipe1">0 comments</a></span>
+        </li></ol>
+        """
+        let url = URL(string: "http://localhost:3000/s/swipe1")!
+        let feed = try StoryListHTMLParser.parse(html, pageURL: url)
+        let expected = StorySwipeState(upvoted: true, saved: true, hidden: true)
+        XCTAssertEqual(feed.stories.first?.swipeState, expected)
+        XCTAssertEqual(try StoryHTMLParser.parse(html, pageURL: url).swipeState, expected)
+        let anonymous = html.replacingOccurrences(of: "story upvoted saved hidden", with: "story")
+        XCTAssertEqual(try StoryListHTMLParser.parse(anonymous, pageURL: url).stories.first?.swipeState, StorySwipeState(upvoted: false, saved: false, hidden: false))
+    }
+
     func testSettingsIconsFollowPrimaryAccentAppearance() {
         var environment = EnvironmentValues()
         environment.colorScheme = .light
@@ -1757,6 +1806,13 @@ class clawTests: XCTestCase {
             )
             XCTAssertEqual(updatedState, !initialState)
 
+            for interaction in [LobstersSession.StoryInteraction.save, .hide] {
+                let enabled = try await session.toggleStoryInteraction(interaction, shortID: fixtureID, commentsURL: storyURL)
+                XCTAssertTrue(enabled)
+                let disabled = try await session.toggleStoryInteraction(interaction, shortID: fixtureID, commentsURL: storyURL)
+                XCTAssertFalse(disabled)
+            }
+
             try await deleteFixtureStory(
                 fixtureID,
                 in: feedClient,
@@ -1890,6 +1946,18 @@ class clawTests: XCTestCase {
             storyID: storyID,
             initialState: initialStoryVote
         )
+
+        // Exercise the real save/hide forms and verify persistence across navigation.
+        for (kind, cssClass) in [("save", "saved"), ("hide", "hidden")] {
+            for desired in [true, false] {
+                let result = try await client.callAsyncJavaScript(LobstersWebActions.storyFormAction,
+                    arguments: ["shortID": storyID, "kind": kind, "cssClass": cssClass, "desiredState": desired])
+                XCTAssertEqual(result as? Bool, desired)
+                _ = try await client.load(storyURL)
+                let persisted = try StoryHTMLParser.parse(try await pageHTML(from: client), pageURL: storyURL)
+                XCTAssertEqual(kind == "save" ? persisted.user_saved : persisted.user_hidden, desired)
+            }
+        }
 
         let marker = "Claw webpage action \(UUID().uuidString)"
         let parentResult = try await client.callAsyncJavaScript(

@@ -9,38 +9,6 @@ import SwiftUI
 import SwiftData
 import SimpleCommon
 
-struct RedactedCommentColorPickerPreview: View {
-    private static let previewComments: [CommentStructure] = {
-        var children: [CommentStructure] = []
-        for depth in (0..<8).reversed() {
-            var comment = Comment.placeholder
-            comment.short_id = "color-preview-\(depth)"
-            children = [CommentStructure(comment: comment, children: children)]
-        }
-        return children
-    }()
-
-    var body: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                HierarchyList(data: Self.previewComments, header: { comment in
-                    HStack {
-                        Text(comment.commenting_user)
-                        Spacer()
-                        Text("\(Image(systemName: "arrow.up")) \(comment.displayedScore)").foregroundColor(.gray)
-                    }
-                    .foregroundColor(.gray)
-                    .redacted(reason: .placeholder)
-                }, rowContent: { comment, _ in
-                    Text(comment.comment)
-                        .redacted(reason: .placeholder)
-                })
-                .disabled(true)
-            }
-        }
-    }
-}
-
 struct CommentColorPicker: View {
     @Environment(Settings.self) var settings
 
@@ -74,29 +42,20 @@ struct CommentColorPicker: View {
                                         .shadow(color: Color(UIColor.systemBackground), radius: 3.0)
                                     Spacer()
                                 }
-
                             }
                         }
                     }
                 } header: {
-                    Color.clear.padding(.top, reader.size.height/3)
+                    Color.clear.padding(.top, reader.size.height / 3)
                 }
             }
             .listStyle(GroupedListStyle())
             .overlay(alignment: .top) {
                 VStack(alignment: .leading) {
-                    Text("Preview")
-                        .font(style: .footnote)
-                        .foregroundColor(Color.gray)
-                    preview(reader: reader)
-                        .background(Color(UIColor.systemBackground))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(Color(UIColor.opaqueSeparator), lineWidth: 2)
-                        }
-                        .mask {
-                            RoundedRectangle(cornerRadius: 8)
-                        }
+                    SettingsPreviewTitle()
+                    SettingsPreviewCard {
+                        SettingsCommentColorPreview()
+                    }
                 }
                 .frame(maxHeight: reader.size.height / 3)
                 .padding()
@@ -186,10 +145,6 @@ struct CommentColorPicker: View {
         }
     }
 
-    func preview(reader: GeometryProxy) -> some View {
-        RedactedCommentColorPickerPreview()
-    }
-
     @ViewBuilder
     func colorRows1() -> some View {
         colorSchemeRow(.default)
@@ -247,6 +202,7 @@ struct CommentColorPicker: View {
                 }
             }
         }
+        .accessibilityIdentifier("comment-color-\(scheme.numbered)")
     }
 
     @ViewBuilder

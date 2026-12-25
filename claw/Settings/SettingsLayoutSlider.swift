@@ -4,39 +4,42 @@ import SwiftData
 
 struct SettingsLayoutSlider: View {
     @Environment(Settings.self) private var settings
+    @ObservedObject private var hottest = HottestFetcher.shared
 
     var body: some View {
         @Bindable var bindableSettings = settings
+        let usesPlaceholders = hottest.items.isEmpty
+        let stories = usesPlaceholders ? SettingsPreviewSamples.stories : hottest.items
 
-        VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if HottestFetcher.shared.items.count > 0 {
-                        ForEach(HottestFetcher.shared.items) { story in
-                            StoryListCellView(story: story).allowsHitTesting(false)
-                            Divider().padding(0).padding([.leading])
-                        }
-                    } else {
-                        ForEach(1..<5) { _ in
-                                StoryListCellView(story: NewestStory.placeholder).allowsHitTesting(false)
-                            Divider().padding(0).padding([.leading])
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsPreviewCard {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(stories.prefix(3)) { story in
+                            SettingsStoryPreviewRow(story: story, identifier: "layout-preview-\(story.id)",
+                                isPlaceholder: usesPlaceholders)
+                            Divider().padding(.leading)
                         }
                     }
                 }
+                .frame(height: 225)
+                .allowsHitTesting(false)
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [.clear, Color(uiColor: .systemBackground)],
+                        startPoint: .top, endPoint: .bottom)
+                        .frame(height: 45)
+                        .allowsHitTesting(false)
+                }
             }
-            .listStyle(PlainListStyle())
-            .frame(height: 175)
-            .allowsHitTesting(false)
-            .overlay(Rectangle().foregroundColor(.clear).opacity(0.0).background(LinearGradient(gradient: Gradient(colors: [Color(UIColor.secondarySystemGroupedBackground.withAlphaComponent(0.0)), Color(UIColor.secondarySystemGroupedBackground.withAlphaComponent(0.0)), Color(UIColor.secondarySystemGroupedBackground)]), startPoint: .top, endPoint: .bottom)))
-            Divider()
-                .padding([.bottom], 8.0)
             HStack {
                 Image(systemName: "doc.plaintext").renderingMode(.template).foregroundColor(.accentColor)
                 Picker("Story Cell Layout", selection: $bindableSettings.layoutValue, content: {
                     Text("Compact").tag(LayoutSetting.compact.rawValue)
                     Text("Comfortable").tag(LayoutSetting.comfortable.rawValue)
                     Text("Default").tag(LayoutSetting.Default.rawValue)
-                }).pickerStyle(SegmentedPickerStyle())
+                })
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("story-layout")
                 Image(systemName: "doc.richtext").renderingMode(.template).foregroundColor(.accentColor)
             }
         }

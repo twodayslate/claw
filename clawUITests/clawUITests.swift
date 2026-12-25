@@ -39,6 +39,306 @@ class clawUITests: XCTestCase {
         return app
     }
 
+    func testGestureSettingsAvailability() throws {
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        selectTab("Settings", in: app)
+        let gestures = app.buttons["gesture-settings"]
+        if #available(iOS 27.0, *) {
+            XCTAssertTrue(gestures.waitForExistence(timeout: 10))
+        } else {
+            XCTAssertFalse(gestures.exists)
+        }
+    }
+
+    func testGestureSettingsPersistAndReset() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        selectTab("Settings", in: app)
+        let gestures = app.buttons["gesture-settings"]
+        XCTAssertTrue(gestures.waitForExistence(timeout: 10))
+        gestures.tap()
+        let short = app.buttons["stories-right-short"]
+        XCTAssertTrue(short.waitForExistence(timeout: 5))
+        short.tap()
+        app.buttons["Share Story URL"].tap()
+        app.terminate()
+        app.launch()
+        selectTab("Settings", in: app)
+        app.buttons["gesture-settings"].tap()
+        XCTAssertTrue(app.buttons["stories-right-short"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stories-right-short"].staticTexts["Share Story URL"].exists)
+        let reset = app.buttons["Reset Gestures to Defaults"]
+        for _ in 0..<4 where !reset.isHittable { app.swipeUp() }
+        reset.tap()
+        for _ in 0..<4 where !app.buttons["stories-right-short"].isHittable { app.swipeDown() }
+        XCTAssertTrue(app.buttons["stories-right-short"].staticTexts["Vote / Unvote"].exists)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Gesture settings"
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    func testGestureSettingsScopeAndLivePreview() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        selectTab("Settings", in: app)
+        app.buttons["gesture-settings"].tap()
+        let reset = app.buttons["Reset Gestures to Defaults"]
+        for _ in 0..<4 where !reset.isHittable { app.swipeUp() }
+        reset.tap()
+        let scope = app.segmentedControls["gesture-scope"]
+        for _ in 0..<4 where !scope.isHittable { app.swipeDown() }
+        XCTAssertTrue(scope.buttons["Stories"].isSelected)
+        XCTAssertFalse(app.buttons["comments-right-short"].exists)
+
+        // A preference change must update the currently visible sample.
+        app.buttons["stories-right-short"].tap()
+        app.buttons["Save / Unsave"].tap()
+        let story = app.descendants(matching: .any)["gesture-preview-story"].firstMatch
+        swipeGesturePreview(story, from: 0.12, to: 0.62, in: app)
+        XCTAssertTrue(app.buttons["swipe-save"].waitForExistence(timeout: 5))
+        app.buttons["swipe-save"].tap()
+        XCTAssertEqual(story.label, "A story worth sharing")
+
+        app.buttons["stories-right-long"].tap()
+        app.buttons["Hide / Unhide"].tap()
+        let storyFrame = story.frame
+        swipeGesturePreview(story, from: 0.12, to: 0.95, in: app)
+        XCTAssertEqual(story.frame, storyFrame)
+        captureGesture("Stories gesture settings and live preview", in: app)
+
+        scope.buttons["Comments"].tap()
+        XCTAssertTrue(app.buttons["comments-right-short"].exists)
+        XCTAssertFalse(app.buttons["stories-right-short"].exists)
+        app.buttons["comments-right-short"].tap()
+        app.buttons["Expand / Collapse"].tap()
+        let comment = app.staticTexts["gesture-preview-comment"]
+        let body = app.staticTexts["gesture-preview-comment-body"]
+        let bodyFrame = body.frame
+        swipeGesturePreview(comment, from: 0.12, to: 0.62, in: app)
+        app.buttons["swipe-collapse"].tap()
+        XCTAssertTrue(body.exists, "Preview actions must not collapse the comment")
+        XCTAssertEqual(body.frame, bodyFrame, "Preview actions must keep the row stable")
+        swipeGesturePreview(comment, from: 0.12, to: 0.62, in: app)
+        XCTAssertEqual(app.buttons["swipe-collapse"].label, "Collapse")
+        app.buttons["swipe-collapse"].tap()
+        XCTAssertTrue(body.exists)
+
+        app.buttons["comments-right-long"].tap()
+        app.buttons["Share Comment"].tap()
+        swipeGesturePreview(comment, from: 0.12, to: 0.95, in: app)
+        XCTAssertTrue(app.navigationBars["Gestures"].exists)
+        XCTAssertFalse(app.buttons["Copy"].exists, "Preview actions must not open sharing")
+        XCTAssertEqual(body.frame, bodyFrame)
+
+        swipeGesturePreview(comment, from: 0.88, to: 0.38, in: app)
+        app.buttons["swipe-reply"].tap()
+        XCTAssertTrue(app.navigationBars["Gestures"].exists)
+        XCTAssertFalse(app.sheets.firstMatch.exists, "Preview actions must not start a reply")
+        XCTAssertEqual(body.frame, bodyFrame)
+        captureGesture("Comments gesture settings and live preview", in: app)
+
+        scope.buttons["Stories"].tap()
+        XCTAssertTrue(app.buttons["stories-right-short"].staticTexts["Save / Unsave"].exists)
+        XCTAssertTrue(app.buttons["stories-right-long"].staticTexts["Hide / Unhide"].exists)
+        reset.tap()
+    }
+
+    func testSettingsPreviewsReflectLayoutAndCommentColors() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gesture preview requires iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        selectTab("Hottest", in: app)
+        let loadedStory = app.staticTexts.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'story-row-' AND label == %@", voteFixtureTitle)).firstMatch
+        XCTAssertTrue(loadedStory.waitForExistence(timeout: 15))
+        var seenRows = Set<String>()
+        let loadedRows = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'story-row-'"))
+            .allElementsBoundByIndex.map(\.identifier).filter { seenRows.insert($0).inserted }.prefix(2)
+        XCTAssertEqual(loadedRows.count, 2, "The local feed must contain at least two stories")
+        selectTab("Settings", in: app)
+        let layout = app.segmentedControls["story-layout"]
+        XCTAssertTrue(layout.waitForExistence(timeout: 10))
+        layout.buttons["Default"].tap()
+        for row in loadedRows {
+            let identifier = row.replacingOccurrences(of: "story-row-", with: "layout-preview-")
+            let preview = app.descendants(matching: .any)[identifier].firstMatch
+            XCTAssertTrue(preview.exists, "Layout should use the loaded story \(row)")
+            let viewport = app.scrollViews.containing(.any, identifier: identifier).firstMatch
+            XCTAssertTrue(preview.frame.intersects(viewport.frame), "Multiple story rows should be visible")
+        }
+        captureGesture("Layout settings preview — default", in: app)
+
+        app.buttons["gesture-settings"].tap()
+        let story = app.descendants(matching: .any)["gesture-preview-story"].firstMatch
+        XCTAssertTrue(story.waitForExistence(timeout: 5))
+        let defaultHeight = story.frame.height
+        app.navigationBars["Gestures"].buttons.firstMatch.tap()
+        layout.buttons["Compact"].tap()
+        captureGesture("Layout settings preview — compact", in: app)
+        app.buttons["gesture-settings"].tap()
+        XCTAssertLessThan(story.frame.height, defaultHeight,
+            "The gesture sample should reflect the selected story layout")
+        captureGesture("Gesture settings preview — compact story", in: app)
+        app.navigationBars["Gestures"].buttons.firstMatch.tap()
+        layout.buttons["Default"].tap()
+
+        app.buttons["comment-color-settings"].tap()
+        app.buttons["comment-color-3"].tap() // Blue
+        let comment = app.descendants(matching: .any)["comment-color-preview"].firstMatch
+        for _ in 0..<4 where !comment.isHittable { app.swipeDown() }
+        captureGesture("Comment Colors preview — blue", in: app)
+        XCTAssertTrue(comment.exists, app.debugDescription)
+        XCTAssertEqual(comment.value as? String, "Blue")
+        let commentFrame = comment.frame
+        comment.tap()
+        XCTAssertEqual(comment.frame, commentFrame, "Tapping a settings sample must keep it stable")
+        XCTAssertEqual(comment.value as? String, "Blue")
+        app.navigationBars["Comment Colors"].buttons.firstMatch.tap()
+        app.buttons["gesture-settings"].tap()
+        app.segmentedControls["gesture-scope"].buttons["Comments"].tap()
+        XCTAssertTrue(app.staticTexts["gesture-preview-comment-body"].exists)
+        captureGesture("Gesture settings preview — blue comment guides", in: app)
+
+        app.navigationBars["Gestures"].buttons.firstMatch.tap()
+        app.buttons["comment-color-settings"].tap()
+        app.buttons["comment-color-0"].tap() // Restore Default.
+    }
+
+    private func swipeGesturePreview(_ preview: XCUIElement, from start: CGFloat, to end: CGFloat,
+                                     in app: XCUIApplication) {
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let y = preview.frame.midY
+        origin.withOffset(CGVector(dx: app.frame.width * start, dy: y)).press(forDuration: 0.1,
+            thenDragTo: origin.withOffset(CGVector(dx: app.frame.width * end, dy: y)))
+    }
+
+    func testStorySwipeShareAndAccountActions() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "shareLobsters",
+            "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide"
+        ]
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let header = app.descendants(matching: .any)["story-title-\(storyID)"]
+        XCTAssertTrue(header.waitForExistence(timeout: 20))
+        // A partial swipe exposes both actions without activating the full-swipe share.
+        header.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1,
+            thenDragTo: header.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)))
+        let vote = app.buttons["swipe-vote"]
+        XCTAssertTrue(vote.waitForExistence(timeout: 5))
+        captureGesture("Story right swipe", in: app)
+        vote.tap()
+        XCTAssertTrue(header.waitForExistence(timeout: 10))
+        header.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).press(forDuration: 0.1,
+            thenDragTo: header.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)))
+        let save = app.buttons["swipe-save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        captureGesture("Story left swipe", in: app)
+        save.tap()
+        XCTAssertFalse(app.alerts["Error!"].waitForExistence(timeout: 2))
+        header.swipeRight()
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 15),
+            "Full swipe did not present sharing: \(app.debugDescription)")
+    }
+
+    func testCommentSwipeReplyUsesExistingComposer() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.comments.left.short", "reply", "-swipe.comments.left.long", "none"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        selectTab("Newest", in: app)
+        let fixture = app.staticTexts["Claw Parser Compatibility Fixture"]
+        for _ in 0..<8 where !fixture.isHittable { app.swipeUp() }
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10))
+        fixture.tap()
+        let body = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Parser parent")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 15))
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'toggle-comment-'")).firstMatch
+        swipeComment(row, from: 0.95, to: 0.45, in: app)
+        let reply = app.buttons["swipe-reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        captureGesture("Comment reply swipe", in: app)
+        reply.tap()
+        XCTAssertTrue(app.navigationBars["Reply to ~System"].waitForExistence(timeout: 5))
+        captureGesture("Comment reply composer from swipe", in: app)
+    }
+
+    func testCommentSwipeCollapseShareAndReply() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-swipe.comments.right.short", "collapse", "-swipe.comments.right.long", "shareComment",
+            "-swipe.comments.left.short", "reply", "-swipe.comments.left.long", "none"
+        ]
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        selectTab("Newest", in: app)
+        let fixture = app.staticTexts["Claw Parser Compatibility Fixture"]
+        for _ in 0..<8 where !fixture.isHittable { app.swipeUp() }
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10))
+        fixture.tap()
+        let body = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Parser parent")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 15))
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'toggle-comment-'")).firstMatch
+        swipeComment(row, from: 0.05, to: 0.6, in: app)
+        let collapse = app.buttons["swipe-collapse"]
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        captureGesture("Comment right swipe", in: app)
+        collapse.tap()
+        XCTAssertFalse(body.exists)
+        swipeComment(row, from: 0.05, to: 0.6, in: app)
+        app.buttons["swipe-collapse"].tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        swipeComment(row, from: 0.05, to: 0.95, in: app)
+        let closeShare = app.buttons["Close"]
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(closeShare.exists)
+        captureGesture("Comment full swipe sharing", in: app)
+        closeShare.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        swipeComment(row, from: 0.95, to: 0.45, in: app)
+        let reply = app.buttons["swipe-reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        reply.tap()
+        XCTAssertTrue(app.navigationBars["Reply to ~System"].waitForExistence(timeout: 5))
+        captureGesture("Comment reply from swipe", in: app)
+    }
+
+    private func swipeComment(_ row: XCUIElement, from start: CGFloat, to end: CGFloat, in app: XCUIApplication) {
+        // Anchor to the comment's collapse control and drag across the full
+        // scroll width, independent of the control's small touch target.
+        let scroll = app.scrollViews.firstMatch.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let y = row.frame.midY
+        origin.withOffset(CGVector(dx: scroll.minX + scroll.width * start, dy: y)).press(forDuration: 0.1,
+            thenDragTo: origin.withOffset(CGVector(dx: scroll.minX + scroll.width * end, dy: y)))
+    }
+
+    private func captureGesture(_ name: String, in app: XCUIApplication) {
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = name
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
     func testCompactStorySelectionPreservesTagHistory() throws {
         try requireSplitNavigationFixture()
         try XCTSkipIf(
