@@ -374,8 +374,9 @@ final class LobstersSession: ObservableObject {
         }
     }
 
-    /// Read the retained webpage before toggling; a cached feed may predate a vote or login.
-    func toggleStoryInteraction(_ interaction: StoryInteraction, shortID: String, commentsURL: URL?) async throws -> Bool {
+    /// Apply the displayed state; neutral labels without account state still toggle the webpage.
+    func performStoryInteraction(_ interaction: StoryInteraction, desiredState: Bool?,
+                                 shortID: String, commentsURL: URL?) async throws -> Bool {
         let action: Action
         switch interaction {
         case .vote: action = .storyVote(shortID)
@@ -386,11 +387,16 @@ final class LobstersSession: ObservableObject {
             let generation = try authenticatedGeneration()
             try await ensureStoryPage(shortID: shortID, commentsURL: commentsURL)
             guard isCurrentSession(generation) else { throw SessionError.signedOut }
-            let current = try await storyWebClient.callAsyncJavaScript(
-                "return document.getElementById('story_' + shortID)?.classList.contains(cssClass) ?? null;",
-                arguments: ["shortID": shortID, "cssClass": interaction.cssClass])
-            guard let current = current as? Bool else { throw SessionError.storyPageUnavailable }
-            let desired = !current
+            let desired: Bool
+            if let desiredState {
+                desired = desiredState
+            } else {
+                let current = try await storyWebClient.callAsyncJavaScript(
+                    "return document.getElementById('story_' + shortID)?.classList.contains(cssClass) ?? null;",
+                    arguments: ["shortID": shortID, "cssClass": interaction.cssClass])
+                guard let current = current as? Bool else { throw SessionError.storyPageUnavailable }
+                desired = !current
+            }
             var score: String?
             if interaction == .vote {
                 score = try await performVoteAction(script: LobstersWebActions.storyVote, shortID: shortID,

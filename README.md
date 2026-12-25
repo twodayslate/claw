@@ -197,6 +197,11 @@ fixture's `/_claw_test/story_action_snapshot` control to hold the native detail'
 save/hide fields stale while real WebKit actions and vote refreshes continue. This verifies that confirmed
 save/hide labels survive independent header votes until their model fields catch up.
 
+`testFeedSwipeVoteMatchesDisplayedActionWhenRefreshFails` uses the fixture's
+`/_claw_test/feed_swipe_vote` control to fail native feed refreshes while detail
+votes and real WebKit actions continue. It checks both stale Upvote and Unvote
+buttons against the actual local server vote and score, then restores the original vote.
+
 ### Nightly compatibility tests
 
 The Build and Integration Test workflow checks `lobsters/lobsters` nightly at

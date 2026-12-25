@@ -1859,11 +1859,24 @@ class clawTests: XCTestCase {
             )
             XCTAssertEqual(updatedState, !initialState)
 
-            for interaction in [LobstersSession.StoryInteraction.save, .hide] {
-                let enabled = try await session.toggleStoryInteraction(interaction, shortID: fixtureID, commentsURL: storyURL)
-                XCTAssertTrue(enabled)
-                let disabled = try await session.toggleStoryInteraction(interaction, shortID: fixtureID, commentsURL: storyURL)
-                XCTAssertFalse(disabled)
+            for interaction in [LobstersSession.StoryInteraction.vote, .save, .hide] {
+                // A stale row can request a state the retained webpage already has.
+                // Repeating that request must never reverse the displayed action.
+                for desiredState in [true, true, false, false] {
+                    let confirmed = try await session.performStoryInteraction(interaction, desiredState: desiredState,
+                        shortID: fixtureID, commentsURL: storyURL)
+                    XCTAssertEqual(confirmed, desiredState)
+                    let actualState = try await storyClient.callAsyncJavaScript(
+                        "return document.getElementById('story_' + shortID).classList.contains(cssClass);",
+                        arguments: ["shortID": fixtureID, "cssClass": interaction.cssClass])
+                    XCTAssertEqual(actualState as? Bool, desiredState, "\(interaction) must apply the requested state")
+                }
+                // JSON profile rows have neutral labels until account state is known.
+                for expected in [true, false] {
+                    let confirmed = try await session.performStoryInteraction(interaction, desiredState: nil,
+                        shortID: fixtureID, commentsURL: storyURL)
+                    XCTAssertEqual(confirmed, expected, "A neutral action must resolve the current webpage state")
+                }
             }
 
             try await deleteFixtureStory(

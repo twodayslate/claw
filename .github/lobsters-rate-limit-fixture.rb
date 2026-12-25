@@ -6,6 +6,41 @@ class ClawRateLimitFixture
   end
 
   def call(env)
+    # Fail native feed refreshes while real detail and WebKit actions continue.
+    # The control also reads/restores the disposable account's fixture vote.
+    feed_failure_path = Rails.root.join("tmp/claw-feed-swipe-vote")
+    if env["PATH_INFO"] == "/_claw_test/feed_swipe_vote"
+      params = Rack::Request.new(env).params
+      state = Rails.application.executor.wrap do
+        story = Story.find_by!(short_id: params.fetch("story_id"))
+        user = User.find_by!(username: "test")
+        if env["REQUEST_METHOD"] == "POST"
+          if params["blocked"] == "true"
+            File.write("#{feed_failure_path}.tmp", Time.now.to_i.to_s)
+            File.rename("#{feed_failure_path}.tmp", feed_failure_path)
+          else
+            File.delete(feed_failure_path) if File.exist?(feed_failure_path)
+          end
+          if params.key?("upvoted")
+            Vote.vote_thusly_on_story_or_comment_for_user_because(
+              params["upvoted"] == "true" ? 1 : 0, story.id, nil, user.id, nil)
+          end
+        end
+        {upvoted: Vote.exists?(story: story, user: user, comment_id: nil, vote: 1), score: story.reload.score}
+      end
+      return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(state)]]
+    end
+    fail_feed_refresh = begin
+      File.mtime(feed_failure_path) > Time.now - 180
+    rescue Errno::ENOENT
+      false
+    end
+    if fail_feed_refresh && env["REQUEST_METHOD"] == "GET" &&
+        ["/", "/newest"].include?(env["PATH_INFO"]) &&
+        env["HTTP_USER_AGENT"].to_s.include?("+https://zac.gorak.us/ios")
+      return [503, {"content-type" => "text/plain", "cache-control" => "no-store"}, ["Local feed refresh failure fixture"]]
+    end
+
     # Hold only the native detail's saved/hidden fields stale. Votes and real
     # WebKit actions continue normally, isolating confirmation reconciliation.
     snapshot_path = Rails.root.join("tmp/claw-story-action-snapshot")

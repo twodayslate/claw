@@ -505,6 +505,136 @@ class clawUITests: XCTestCase {
         assertHeader(upvoted: initialUpvoted, score: initialScore)
     }
 
+    @MainActor
+    func testFeedSwipeVoteMatchesDisplayedActionWhenRefreshFails() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let original = try feedSwipeVoteFixture(blocked: false)
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"]
+        addTeardownBlock {
+            _ = try self.feedSwipeVoteFixture(blocked: false, upvoted: original.upvoted)
+        }
+        let storyID = try localStoryID()
+        var outcomes = [(action: String, expected: FeedSwipeVoteState, actual: FeedSwipeVoteState)]()
+        for initiallyUpvoted in [false, true] {
+            app.terminate()
+            _ = try feedSwipeVoteFixture(blocked: false, upvoted: initiallyUpvoted)
+            app.launch()
+            // Let the initial feed task finish before opening Settings for login.
+            // Switching tabs during that task can present its cancellation alert.
+            if app.tabBars.buttons["Hottest"].isSelected {
+                XCTAssertTrue(app.staticTexts[voteFixtureTitle].waitForExistence(timeout: 30))
+            }
+            signInToLocalLobstersIfNeeded(app)
+            selectTab("Hottest", in: app)
+            let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+                .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 20))
+            for _ in 0..<8 where !row.isHittable { app.scrollViews.firstMatch.swipeUp() }
+            XCTAssertTrue(row.isHittable)
+            let comments = app.buttons.matching(identifier: "story-row-\(storyID)")
+                .matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+ comments?$")).firstMatch
+            XCTAssertTrue(comments.waitForExistence(timeout: 5))
+            comments.tap()
+            let votes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+            func waitForHeader(upvoted: Bool) -> XCUIElement {
+                let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    votes.allElementsBoundByIndex.contains {
+                        $0.isHittable && $0.isEnabled && $0.label == (upvoted ? "Remove upvote" : "Upvote")
+                    }
+                }, object: app)
+                let result = XCTWaiter.wait(for: [ready], timeout: 40)
+                XCTAssertEqual(result, .completed)
+                return votes.allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled } ?? votes.firstMatch
+            }
+            let header = waitForHeader(upvoted: initiallyUpvoted)
+            _ = try feedSwipeVoteFixture(blocked: true)
+            header.tap()
+            _ = waitForHeader(upvoted: !initiallyUpvoted)
+            let beforeSwipe = try feedSwipeVoteFixture()
+            XCTAssertEqual(beforeSwipe.upvoted, !initiallyUpvoted)
+            app.navigationBars.buttons["Hottest"].firstMatch.tap()
+            XCTAssertTrue(app.staticTexts["story-feed-load-failed"].waitForExistence(timeout: 20))
+            let swipe = app.buttons["swipe-vote"]
+            func revealVote() {
+                // Reopen if the presentation captured a disabled in-flight action.
+                for _ in 0..<10 {
+                    swipeGesturePreview(row, from: 0.1, to: 0.6, in: app)
+                    XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+                    if swipe.isEnabled { return }
+                    app.navigationBars.firstMatch.tap()
+                }
+                XCTAssertTrue(swipe.isEnabled)
+            }
+            revealVote()
+            let displayedAction = swipe.label
+            XCTAssertEqual(displayedAction, initiallyUpvoted ? "Unvote" : "Upvote")
+            captureGesture("Stale feed \(displayedAction) before acting", in: app)
+            swipe.tap()
+            revealVote()
+            let actual = try feedSwipeVoteFixture()
+            captureGesture("Feed after stale \(displayedAction) — server upvoted \(actual.upvoted), score \(actual.score)", in: app)
+            outcomes.append((displayedAction, beforeSwipe, actual))
+        }
+        // Restore before reporting mismatches, including both directions on a regression.
+        app.terminate()
+        _ = try feedSwipeVoteFixture(blocked: false, upvoted: original.upvoted)
+        continueAfterFailure = true
+        for outcome in outcomes {
+            XCTAssertEqual(outcome.actual.upvoted, outcome.expected.upvoted,
+                "\(outcome.action) must preserve the matching server vote")
+            XCTAssertEqual(outcome.actual.score, outcome.expected.score,
+                "An already-applied \(outcome.action) must not change the score")
+        }
+    }
+
+    private struct FeedSwipeVoteState: Decodable {
+        let upvoted: Bool
+        let score: Int
+    }
+
+    private func feedSwipeVoteFixture(blocked: Bool? = nil, upvoted: Bool? = nil) throws -> FeedSwipeVoteState {
+        var components = try XCTUnwrap(URLComponents(url: localBaseURL(), resolvingAgainstBaseURL: true))
+        components.path = "/_claw_test/feed_swipe_vote"
+        components.queryItems = [URLQueryItem(name: "story_id", value: try localStoryID())]
+        if let blocked { components.queryItems?.append(URLQueryItem(name: "blocked", value: String(blocked))) }
+        if let upvoted { components.queryItems?.append(URLQueryItem(name: "upvoted", value: String(upvoted))) }
+        var request = URLRequest(url: try XCTUnwrap(components.url))
+        if blocked != nil || upvoted != nil { request.httpMethod = "POST" }
+        let response = FeedSwipeVoteResponse()
+        let completed = expectation(description: "Configure or read the local feed swipe fixture")
+        URLSession.shared.dataTask(with: request) { data, urlResponse, error in
+            response.store(Result {
+                if let error { throw error }
+                guard (urlResponse as? HTTPURLResponse)?.statusCode == 200 else {
+                    throw URLError(.badServerResponse)
+                }
+                return try JSONDecoder().decode(FeedSwipeVoteState.self, from: data ?? Data())
+            })
+            completed.fulfill()
+        }.resume()
+        wait(for: [completed], timeout: 10)
+        return try response.value()
+    }
+
+    private final class FeedSwipeVoteResponse: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<FeedSwipeVoteState, Error>?
+
+        func store(_ result: Result<FeedSwipeVoteState, Error>) {
+            lock.lock()
+            defer { lock.unlock() }
+            self.result = result
+        }
+
+        func value() throws -> FeedSwipeVoteState {
+            lock.lock()
+            defer { lock.unlock() }
+            return try XCTUnwrap(result).get()
+        }
+    }
+
     func testStorySaveAndHideConfirmationsSurviveHeaderVotes() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         try setStoryActionSnapshotHeld(false)
@@ -515,6 +645,9 @@ class clawUITests: XCTestCase {
             "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide"
         ]
         app.launch()
+        if app.tabBars.buttons["Hottest"].isSelected {
+            XCTAssertTrue(app.staticTexts[voteFixtureTitle].waitForExistence(timeout: 30))
+        }
         signInToLocalLobstersIfNeeded(app)
         let storyID = try localStoryID()
         try openLocalStory(storyID, in: app)
@@ -532,7 +665,8 @@ class clawUITests: XCTestCase {
         }
         waitForHeader()
         let initialUpvoted = headerVote().label == "Remove upvote"
-        let header = app.descendants(matching: .any)["story-title-\(storyID)"].firstMatch
+        let headers = app.descendants(matching: .any).matching(identifier: "story-title-\(storyID)")
+        let header = headers.allElementsBoundByIndex.first { $0.isHittable } ?? headers.firstMatch
         let save = app.buttons["swipe-save"]
         let hide = app.buttons["swipe-hide"]
         func revealActions() {

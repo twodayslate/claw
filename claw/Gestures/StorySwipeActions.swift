@@ -98,11 +98,18 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
             return
         }
         guard let interaction = LobstersSession.StoryInteraction(rawValue: action.rawValue) else { return }
+        // Match the displayed action even when the feed predates a detail action.
+        let desiredState: Bool?
+        switch interaction {
+        case .vote: desiredState = state.upvoted.map { !$0 }
+        case .save: desiredState = state.saved.map { !$0 }
+        case .hide: desiredState = state.hidden.map { !$0 }
+        }
         pendingAction = true
         Task {
             defer { pendingAction = false }
             do {
-                let enabled = try await session.toggleStoryInteraction(interaction,
+                let enabled = try await session.performStoryInteraction(interaction, desiredState: desiredState,
                     shortID: story.short_id, commentsURL: URL(string: story.comments_url))
                 confirmations.confirm(interaction, enabled: enabled)
             } catch is CancellationError {
