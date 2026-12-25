@@ -976,14 +976,17 @@ class clawUITests: XCTestCase {
         XCTAssertEqual(name.frame.height, loadingTitleFrame.height, accuracy: 1)
         XCTAssertEqual(bar.frame.height, loadingBarFrame.height, accuracy: 1)
         let expandedWidth = avatar.frame.width
+        // Duo's bar bounds include the side rail. Preserve the title's resting
+        // position until the scrolling avatar needs room beside it.
+        let expandedTitleCenterX = name.frame.midX
         let scrollView = app.scrollViews.firstMatch
 
         func checkTitle(_ state: String) {
             XCTAssertLessThan(bar.frame.height, 70, "Unexpected large title at \(state)")
             if avatar.frame.minY > bar.frame.maxY {
                 XCTAssertEqual(
-                    name.frame.midX, bar.frame.midX, accuracy: 1,
-                    "The username is off center before the avatar enters the bar at \(state)."
+                    name.frame.midX, expandedTitleCenterX, accuracy: 1,
+                    "The username moved before the avatar enters the bar at \(state)."
                 )
             }
             XCTAssertFalse(
