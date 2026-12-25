@@ -6,6 +6,52 @@ class ClawRateLimitFixture
   end
 
   def call(env)
+    # Hold only the native detail's saved/hidden fields stale. Votes and real
+    # WebKit actions continue normally, isolating confirmation reconciliation.
+    snapshot_path = Rails.root.join("tmp/claw-story-action-snapshot")
+    if env["PATH_INFO"] == "/_claw_test/story_action_snapshot"
+      return [405, {}, []] unless env["REQUEST_METHOD"] == "POST"
+      params = Rack::Request.new(env).params
+      if params["held"] == "true"
+        snapshot = Rails.application.executor.wrap do
+          story = Story.find_by!(short_id: params["story_id"])
+          user = User.find_by!(username: "test")
+          {short_id: story.short_id, saved: SavedStory.exists?(story: story, user: user),
+           hidden: HiddenStory.exists?(story: story, user: user)}
+        end
+        File.write("#{snapshot_path}.tmp", JSON.generate(snapshot))
+        File.rename("#{snapshot_path}.tmp", snapshot_path)
+      else
+        File.delete(snapshot_path) if File.exist?(snapshot_path)
+      end
+      return [204, {"cache-control" => "no-store"}, []]
+    end
+    if env["REQUEST_METHOD"] == "GET" &&
+        env["HTTP_USER_AGENT"].to_s.include?("+https://zac.gorak.us/ios")
+      snapshot = begin
+        JSON.parse(File.read(snapshot_path)) if File.mtime(snapshot_path) > Time.now - 180
+      rescue Errno::ENOENT
+        nil
+      end
+      if snapshot && env["PATH_INFO"].start_with?("/s/#{snapshot.fetch("short_id")}")
+        status, headers, body = @app.call(env)
+        return [status, headers, body] unless status == 200 && headers["content-type"].to_s.include?("text/html")
+        html = +""
+        body.each { |chunk| html << chunk }
+        body.close if body.respond_to?(:close)
+        document = Nokogiri::HTML.parse(html)
+        story = document.at_css("#story_#{snapshot.fetch("short_id")}")
+        if story
+          classes = story["class"].to_s.split - ["saved", "hidden"]
+          ["saved", "hidden"].each { |field| classes << field if snapshot.fetch(field) }
+          story["class"] = classes.join(" ")
+        end
+        headers.delete("content-length")
+        headers["cache-control"] = "no-store"
+        return [status, headers, [document.to_html]]
+      end
+    end
+
     # Local-only story routes exercise the actual app's error, report, and refresh UI.
     case env["PATH_INFO"]
     when "/_claw_test/link_read_timestamp"

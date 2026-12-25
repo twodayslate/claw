@@ -1,5 +1,29 @@
 import SwiftUI
 
+/// Override only completed actions until their individual model fields catch up.
+struct StorySwipeConfirmations: Equatable {
+    private var values = StorySwipeState()
+
+    func resolving(_ state: StorySwipeState) -> StorySwipeState {
+        StorySwipeState(upvoted: values.upvoted ?? state.upvoted,
+            saved: values.saved ?? state.saved, hidden: values.hidden ?? state.hidden)
+    }
+
+    mutating func confirm(_ interaction: LobstersSession.StoryInteraction, enabled: Bool) {
+        switch interaction {
+        case .vote: values.upvoted = enabled
+        case .save: values.saved = enabled
+        case .hide: values.hidden = enabled
+        }
+    }
+
+    mutating func reconcile(with state: StorySwipeState) {
+        if values.upvoted == state.upvoted { values.upvoted = nil }
+        if values.saved == state.saved { values.saved = nil }
+        if values.hidden == state.hidden { values.hidden = nil }
+    }
+}
+
 @available(iOS 27.0, *)
 private struct StorySwipeActions<S: GenericStory>: ViewModifier {
     let story: S
@@ -7,12 +31,12 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
     let voteAction: (() -> Void)?
     @EnvironmentObject private var session: LobstersSession
     @EnvironmentObject private var store: StoreKitModel
-    @State private var confirmedState: StorySwipeState?
+    @State private var confirmations = StorySwipeConfirmations()
     @State private var pendingAction = false
     @State private var sharedURL: URL?
     @State private var error: Error?
 
-    private var state: StorySwipeState { confirmedState ?? story.swipeState }
+    private var state: StorySwipeState { confirmations.resolving(story.swipeState) }
 
     func body(content: Content) -> some View {
         content
@@ -20,8 +44,10 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
                 title: title, isEnabled: isEnabled, perform: perform, requiresSignIn: requiresSignIn))
             .sheet(item: $sharedURL) { ShareSheet(activityItems: [$0]) }
             .errorAlert(error: $error)
-            .onChange(of: story.swipeState) { confirmedState = nil }
-            .onChange(of: session.username) { confirmedState = nil }
+            .onChange(of: story.swipeState) { _, state in confirmations.reconcile(with: state) }
+            // A refresh can reach the model before the action's Task resumes.
+            .onChange(of: confirmations) { confirmations.reconcile(with: story.swipeState) }
+            .onChange(of: session.username) { confirmations = StorySwipeConfirmations() }
     }
 
     private func title(_ action: SwipeAction) -> LocalizedStringKey {
@@ -78,13 +104,7 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
             do {
                 let enabled = try await session.toggleStoryInteraction(interaction,
                     shortID: story.short_id, commentsURL: URL(string: story.comments_url))
-                var updated = state
-                switch interaction {
-                case .vote: updated.upvoted = enabled
-                case .save: updated.saved = enabled
-                case .hide: updated.hidden = enabled
-                }
-                confirmedState = updated
+                confirmations.confirm(interaction, enabled: enabled)
             } catch is CancellationError {
                 return
             } catch {

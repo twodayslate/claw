@@ -505,6 +505,101 @@ class clawUITests: XCTestCase {
         assertHeader(upvoted: initialUpvoted, score: initialScore)
     }
 
+    func testStorySaveAndHideConfirmationsSurviveHeaderVotes() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        try setStoryActionSnapshotHeld(false)
+        addTeardownBlock { try self.setStoryActionSnapshotHeld(false) }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let votes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+        func headerVote() -> XCUIElement {
+            votes.allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled } ?? votes.firstMatch
+        }
+        func waitForHeader(upvoted: Bool? = nil) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let vote = headerVote()
+                return vote.isHittable && vote.isEnabled &&
+                    (upvoted == nil || vote.label == (upvoted == true ? "Remove upvote" : "Upvote"))
+            }, object: app)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+        }
+        waitForHeader()
+        let initialUpvoted = headerVote().label == "Remove upvote"
+        let header = app.descendants(matching: .any)["story-title-\(storyID)"].firstMatch
+        let save = app.buttons["swipe-save"]
+        let hide = app.buttons["swipe-hide"]
+        func revealActions() {
+            // Native swipe presentations can retain disabled buttons if opened
+            // before an asynchronous action finishes. Reopen once it settles.
+            for _ in 0..<8 {
+                swipeGesturePreview(header, from: 0.95, to: 0.4, in: app)
+                XCTAssertTrue(save.waitForExistence(timeout: 5))
+                if save.isEnabled { return }
+                app.staticTexts["No comments"].tap()
+            }
+            XCTAssertTrue(save.isEnabled)
+        }
+        revealActions()
+        let initialSaved = save.label == "Unsave"
+        let initialHidden = hide.label == "Unhide"
+        // Hold save/hide fields stale while real requests and votes continue to work.
+        try setStoryActionSnapshotHeld(true)
+        save.tap()
+        revealActions()
+        XCTAssertEqual(save.label, initialSaved ? "Save" : "Unsave")
+        app.staticTexts["No comments"].tap()
+        headerVote().tap()
+        waitForHeader(upvoted: !initialUpvoted)
+        revealActions()
+        let savedAfterVote = save.label
+        captureGesture("Confirmed save after header vote with stale save and hide fields", in: app)
+
+        hide.tap()
+        revealActions()
+        XCTAssertEqual(hide.label, initialHidden ? "Hide" : "Unhide")
+        app.staticTexts["No comments"].tap()
+        headerVote().tap()
+        waitForHeader(upvoted: initialUpvoted)
+        revealActions()
+        let savedAfterSecondVote = save.label
+        let hiddenAfterSecondVote = hide.label
+        captureGesture("Confirmed save and hide after header vote with stale save and hide fields", in: app)
+
+        // Restore the real account state before reporting any label mismatch.
+        hide.tap()
+        revealActions()
+        save.tap()
+        revealActions()
+        XCTAssertEqual(save.label, initialSaved ? "Unsave" : "Save")
+        XCTAssertEqual(hide.label, initialHidden ? "Unhide" : "Hide")
+        XCTAssertEqual(savedAfterVote, initialSaved ? "Save" : "Unsave")
+        XCTAssertEqual(savedAfterSecondVote, initialSaved ? "Save" : "Unsave")
+        XCTAssertEqual(hiddenAfterSecondVote, initialHidden ? "Hide" : "Unhide")
+        XCTAssertFalse(app.alerts["Error!"].exists)
+    }
+
+    private func setStoryActionSnapshotHeld(_ held: Bool) throws {
+        let url = try XCTUnwrap(URL(string: "/_claw_test/story_action_snapshot", relativeTo: localBaseURL()))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("held=\(held)&story_id=\(try localStoryID())".utf8)
+        let completed = expectation(description: "Configure the local story action snapshot")
+        URLSession.shared.dataTask(with: request) { _, response, error in
+            XCTAssertNil(error)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+            completed.fulfill()
+        }.resume()
+        wait(for: [completed], timeout: 10)
+    }
+
     func testStorySwipeShareAndAccountActions() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         let app = configuredApplication()

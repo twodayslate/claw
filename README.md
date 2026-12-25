@@ -192,6 +192,11 @@ Voting, saving, hiding, and replying require a signed-in supporter account and
 use the current Lobsters webpage controls. Sharing and collapsing work signed out.
 The app continues to support iOS 26; gesture settings and swipe actions require iOS 27.
 
+`testStorySaveAndHideConfirmationsSurviveHeaderVotes` uses the local rate-limit
+fixture's `/_claw_test/story_action_snapshot` control to hold the native detail's
+save/hide fields stale while real WebKit actions and vote refreshes continue. This verifies that confirmed
+save/hide labels survive independent header votes until their model fields catch up.
+
 ### Nightly compatibility tests
 
 The Build and Integration Test workflow checks `lobsters/lobsters` nightly at

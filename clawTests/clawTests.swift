@@ -46,6 +46,59 @@ class clawTests: XCTestCase {
         XCTAssertTrue(SwipePreferences.orderedActions(short: .none, long: .none).isEmpty)
     }
 
+    func testStorySwipeConfirmationsSurviveUnrelatedModelChanges() {
+        var confirmations = StorySwipeConfirmations()
+        var model = StorySwipeState(upvoted: false, saved: false, hidden: false)
+        confirmations.confirm(.save, enabled: true)
+        confirmations.confirm(.hide, enabled: true)
+
+        // A native vote updates optimistically while the save/hide refresh is pending.
+        model.upvoted = true
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model),
+            StorySwipeState(upvoted: true, saved: true, hidden: true))
+
+        // A failed vote may roll back without discarding either completed action.
+        model.upvoted = false
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model),
+            StorySwipeState(upvoted: false, saved: true, hidden: true))
+
+        // Saved catches up first; only that confirmation should be released.
+        model.saved = true
+        confirmations.reconcile(with: model)
+        model.saved = false
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model),
+            StorySwipeState(upvoted: false, saved: false, hidden: true))
+
+        model.hidden = true
+        confirmations.reconcile(with: model)
+        model.hidden = false
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model), model)
+    }
+
+    func testStorySwipeConfirmationsRetainFalseAndUnknownModelValues() {
+        var confirmations = StorySwipeConfirmations()
+        var model = StorySwipeState(upvoted: true, saved: true, hidden: true)
+        confirmations.confirm(.vote, enabled: false)
+        confirmations.confirm(.save, enabled: false)
+        confirmations.confirm(.hide, enabled: false)
+        XCTAssertEqual(confirmations.resolving(model),
+            StorySwipeState(upvoted: false, saved: false, hidden: false))
+        model = StorySwipeState()
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model),
+            StorySwipeState(upvoted: false, saved: false, hidden: false))
+
+        model = StorySwipeState(upvoted: false, saved: false, hidden: false)
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations, StorySwipeConfirmations())
+        model = StorySwipeState(upvoted: true, saved: true, hidden: true)
+        XCTAssertEqual(confirmations.resolving(model), model)
+    }
+
     func testStoryParsersRetainAuthenticatedSwipeState() throws {
         let html = """
         <ol class="stories"><li class="story upvoted saved hidden" data-shortid="swipe1">
