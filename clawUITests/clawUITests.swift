@@ -246,6 +246,7 @@ class clawUITests: XCTestCase {
         sidebarAuthor.tap()
         let close = app.buttons["profile-sheet-close"]
         XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.images["user-profile-avatar"].waitForExistence(timeout: 30))
         addScreenshot(named: "Profile opened from the sidebar")
         XCTAssertTrue(close.isHittable, "A split-view profile must be a dismissible sheet.")
         close.tap()
@@ -408,6 +409,7 @@ class clawUITests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'")).firstMatch.tap()
         XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
         XCTAssertFalse(app.buttons["profile-sheet-close"].exists)
+        XCTAssertTrue(app.images["user-profile-avatar"].waitForExistence(timeout: 30))
         let tag = app.descendants(matching: .any)["profile-tag-programming"].firstMatch
         reveal(tag, in: app)
         tag.tap()
@@ -945,6 +947,8 @@ class clawUITests: XCTestCase {
 
     private func checkProfileTitleAndAvatarWhileScrolling(rightToLeft: Bool) throws {
         _ = try localBaseURL()
+        addTeardownBlock { try self.setProfileResponseHeld(false) }
+        try setProfileResponseHeld(true)
         let app = configuredApplication()
         app.launchArguments += ["-contentViewSelection", "Hottest"]
         if rightToLeft {
@@ -964,17 +968,34 @@ class clawUITests: XCTestCase {
         let bar = app.navigationBars["test"]
         let avatar = app.images["user-profile-avatar"]
         let name = bar.staticTexts["user-profile-name"]
+        let loading = app.staticTexts["Loading profile"]
+        XCTAssertTrue(loading.waitForExistence(timeout: 5))
+        XCTAssertFalse(avatar.exists)
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "The username must be available while profile content loads.")
+        let loadingTitleFrame = name.frame
+        let loadingBarFrame = bar.frame
+        XCTAssertTrue(loading.exists, "The first title frame must be captured before the profile response is released.")
+        addScreenshot(named: "Profile title with the response held")
+        try setProfileResponseHeld(false)
         XCTAssertTrue(avatar.waitForExistence(timeout: 20))
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(loading.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(name.frame.midX, loadingTitleFrame.midX, accuracy: 1)
+        XCTAssertEqual(name.frame.midY, loadingTitleFrame.midY, accuracy: 1)
+        XCTAssertEqual(name.frame.width, loadingTitleFrame.width, accuracy: 1)
+        XCTAssertEqual(name.frame.height, loadingTitleFrame.height, accuracy: 1)
+        XCTAssertEqual(bar.frame.height, loadingBarFrame.height, accuracy: 1)
         let expandedWidth = avatar.frame.width
+        // Duo's bar bounds include the side rail. Preserve the title's resting
+        // position until the scrolling avatar needs room beside it.
+        let expandedTitleCenterX = name.frame.midX
         let scrollView = app.scrollViews.firstMatch
 
         func checkTitle(_ state: String) {
             XCTAssertLessThan(bar.frame.height, 70, "Unexpected large title at \(state)")
             if avatar.frame.minY > bar.frame.maxY {
                 XCTAssertEqual(
-                    name.frame.midX, bar.frame.midX, accuracy: 1,
-                    "The username is off center before the avatar enters the bar at \(state)."
+                    name.frame.midX, expandedTitleCenterX, accuracy: 1,
+                    "The username moved before the avatar enters the bar at \(state)."
                 )
             }
             XCTAssertFalse(
@@ -1019,6 +1040,21 @@ class clawUITests: XCTestCase {
         }
         XCTAssertEqual(avatar.frame.width, expandedWidth, accuracy: 2)
         checkTitle("returned to top")
+    }
+
+    private func setProfileResponseHeld(_ held: Bool) throws {
+        let url = try XCTUnwrap(URL(string: "/_claw_test/profile_loading", relativeTo: localBaseURL()))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("held=\(held)".utf8)
+        let completed = expectation(description: "\(held ? "Hold" : "Release") local profile response")
+        URLSession.shared.dataTask(with: request) { _, response, error in
+            XCTAssertNil(error)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+            completed.fulfill()
+        }.resume()
+        wait(for: [completed], timeout: 30)
     }
 
     func testSignedInProfileShowsSubmittedStoryAndOpensIt() throws {

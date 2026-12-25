@@ -384,6 +384,9 @@ jobs:
       - name: Install local rate-limit regression fixture
         run: cp .ci/harness/.github/lobsters-rate-limit-fixture.rb "$LOBSTERS_DIRECTORY/config/initializers/claw_rate_limit_fixture.rb"
 
+      - name: Install local profile loading fixture
+        run: cp .ci/harness/.ci/lobsters-profile-loading-fixture.rb "$LOBSTERS_DIRECTORY/config/initializers/claw_profile_loading_fixture.rb"
+
       - name: Start Lobsters
         timeout-minutes: 5
         working-directory: ${{ env.LOBSTERS_DIRECTORY }}

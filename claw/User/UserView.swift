@@ -121,36 +121,35 @@ struct UserView: View {
                     UserProfileActionsMenu(username: username)
                 }
             }
-            if self.user != nil {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 0) {
-                        Color.clear
-                            .frame(
-                                width: Layout.titleAvatarSize,
-                                height: Layout.titleAvatarSize
-                            )
-                            .onGeometryChange(for: CGRect.self) { geometry in
-                                geometry.frame(in: .global)
-                            } action: { frame in
-                                titleAvatarFrame = frame
-                            }
-                            .padding(.trailing, Layout.titleAvatarSpacing)
-                            .frame(
-                                width: (Layout.titleAvatarSize + Layout.titleAvatarSpacing)
-                                    * avatarTitleProgress,
-                                alignment: .trailing
-                            )
-                            .accessibilityHidden(true)
+            // Keep one title view in place while the profile content loads.
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 0) {
+                    Color.clear
+                        .frame(
+                            width: Layout.titleAvatarSize,
+                            height: Layout.titleAvatarSize
+                        )
+                        .onGeometryChange(for: CGRect.self) { geometry in
+                            geometry.frame(in: .global)
+                        } action: { frame in
+                            titleAvatarFrame = frame
+                        }
+                        .padding(.trailing, Layout.titleAvatarSpacing)
+                        .frame(
+                            width: (Layout.titleAvatarSize + Layout.titleAvatarSpacing)
+                                * avatarTitleProgress,
+                            alignment: .trailing
+                        )
+                        .accessibilityHidden(true)
 
-                        Text(self.username ?? "")
-                            .font(style: .headline)
-                            .lineLimit(1)
-                            .accessibilityIdentifier("user-profile-name")
-                    }
-                    // Match the title group to the avatar's absolute coordinates,
-                    // including when UIKit mirrors the surrounding navigation bar.
-                    .environment(\.layoutDirection, .leftToRight)
+                    Text(self.username ?? "")
+                        .font(style: .headline)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("user-profile-name")
                 }
+                // Match the title group to the avatar's absolute coordinates,
+                // including when UIKit mirrors the surrounding navigation bar.
+                .environment(\.layoutDirection, .leftToRight)
             }
         }
         .overlayPreferenceValue(UserAvatarSourcePreferenceKey.self) { sourceAnchor in

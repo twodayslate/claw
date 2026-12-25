@@ -109,6 +109,12 @@ Before running Claw's integration tests, copy
 endpoint using Lobsters' own throttle responder and a way to check the signed-in
 user's read timestamp without opening the fixture story. CI installs it automatically.
 
+Also copy `.ci/lobsters-profile-loading-fixture.rb` into that checkout's
+`config/initializers/` directory before starting the server. The profile title
+scroll tests hold the real profile response until they capture the loading
+title, then release it to compare the loaded title. CI installs this fixture
+automatically too.
+
 ### Profile fields and activity
 
 Profiles show public account details, story/comment totals, hats, and homepage
