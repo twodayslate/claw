@@ -36,9 +36,11 @@ struct Story: GenericStory, Codable, Hashable, Identifiable {
     var can_comment: Bool = false
     var user_saved: Bool? = nil
     var user_hidden: Bool? = nil
+    var swipeStateRequestStartedAt: Date? = nil
 
     var swipeState: StorySwipeState {
-        StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden)
+        StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden,
+                        requestStartedAt: swipeStateRequestStartedAt)
     }
     
     var sorted_comments: [CommentStructure] {
@@ -487,6 +489,7 @@ class StoryFetcher: ObservableObject {
         let isShortURL = url.pathComponents.count == 3
             && url.pathComponents[1] == "s"
             && url.pathComponents[2] == short_id
+        let requestStartedAt = Date()
         let webpage: Webpage
         do {
             let hasCookies = try !webpageFetcher.cookies(for: url).isEmpty
@@ -503,7 +506,7 @@ class StoryFetcher: ObservableObject {
             throw error
         }
 
-        let parsedStory: Story
+        var parsedStory: Story
         do {
             parsedStory = try await StoryHTMLParser.parseOffMain(
                 webpage.html,
@@ -521,6 +524,7 @@ class StoryFetcher: ObservableObject {
         guard isCurrentContentGeneration(generation) else {
             return
         }
+        parsedStory.swipeStateRequestStartedAt = requestStartedAt
         hasLoadedContent = true
         showingPreviewContent = isPreviewing
         self.story = parsedStory

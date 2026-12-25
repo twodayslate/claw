@@ -74,8 +74,8 @@ class ClawRateLimitFixture
       return [503, {"content-type" => "text/plain", "cache-control" => "no-store"}, ["Local feed refresh failure fixture"]]
     end
 
-    # Hold only the native detail's saved/hidden fields stale. Votes and real
-    # WebKit actions continue normally, isolating confirmation reconciliation.
+    # Hold native saved/hidden fields stale, or fail native reads outright.
+    # Real WebKit actions continue normally, isolating confirmation reconciliation.
     snapshot_path = Rails.root.join("tmp/claw-story-action-snapshot")
     if env["PATH_INFO"] == "/_claw_test/story_action_snapshot"
       return [405, {}, []] unless env["REQUEST_METHOD"] == "POST"
@@ -85,7 +85,7 @@ class ClawRateLimitFixture
           story = Story.find_by!(short_id: params["story_id"])
           user = User.find_by!(username: "test")
           {short_id: story.short_id, saved: SavedStory.exists?(story: story, user: user),
-           hidden: HiddenStory.exists?(story: story, user: user)}
+           hidden: HiddenStory.exists?(story: story, user: user), fail_requests: params["fail_requests"] == "true"}
         end
         File.write("#{snapshot_path}.tmp", JSON.generate(snapshot))
         File.rename("#{snapshot_path}.tmp", snapshot_path)
@@ -102,6 +102,9 @@ class ClawRateLimitFixture
         nil
       end
       if snapshot && env["PATH_INFO"].start_with?("/s/#{snapshot.fetch("short_id")}")
+        if snapshot["fail_requests"]
+          return [503, {"content-type" => "text/plain", "cache-control" => "no-store"}, ["Local story refresh failure fixture"]]
+        end
         status, headers, body = @app.call(env)
         return [status, headers, body] unless status == 200 && headers["content-type"].to_s.include?("text/html")
         html = +""

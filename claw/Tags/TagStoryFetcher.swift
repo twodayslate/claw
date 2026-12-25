@@ -80,6 +80,7 @@ class TagStoryFetcher: GenericArrayFetcher<NewestStory> {
             self.hasMorePages = false
         }
 
+        let requestStartedAt = Date()
         let url = APIConfiguration.shared.tagStoryWebpageURL(tags: self.tags, page: 1)
         let page: LoadedLobstersPage
         do {
@@ -125,8 +126,9 @@ class TagStoryFetcher: GenericArrayFetcher<NewestStory> {
             // xxx: I'd like to remove the last used cache but this will do for now
             TagStoryFetcher.cachedStories.removeAll()
         }
-        TagStoryFetcher.cachedStories[self.tags] = decodedLists
-        replaceStoryPage(decodedLists)
+        let refreshed = decodedLists.recordingRequestStarted(at: requestStartedAt)
+        TagStoryFetcher.cachedStories[self.tags] = refreshed
+        replaceStoryPage(refreshed)
     }
 
     override func more(_ story: NewestStory? = nil) async throws {
@@ -142,6 +144,7 @@ class TagStoryFetcher: GenericArrayFetcher<NewestStory> {
         }
 
         let url = APIConfiguration.shared.tagStoryWebpageURL(tags: self.tags, page: self.page)
+        let requestStartedAt = Date()
         let stories: ParsedStoryList
         do {
             let page = try await pageLoader.load(url)
@@ -159,7 +162,7 @@ class TagStoryFetcher: GenericArrayFetcher<NewestStory> {
         guard isCurrentContentGeneration(generation) else {
             return
         }
-        appendStoryPage(stories)
+        appendStoryPage(stories.recordingRequestStarted(at: requestStartedAt))
         TagStoryFetcher.cachedStories[self.tags] = ParsedStoryList(
             stories: self.items, skippedStoryCount: self.skippedStoryCount
         )

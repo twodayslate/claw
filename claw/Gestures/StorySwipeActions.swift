@@ -1,26 +1,41 @@
 import SwiftUI
 
-/// Override only completed actions until their individual model fields catch up.
+/// Keep completed actions until their fields catch up or a newer request supersedes them.
 struct StorySwipeConfirmations: Equatable {
-    private var values = StorySwipeState()
+    private struct Confirmation: Equatable {
+        let enabled: Bool
+        let confirmedAt: Date
 
-    func resolving(_ state: StorySwipeState) -> StorySwipeState {
-        StorySwipeState(upvoted: values.upvoted ?? state.upvoted,
-            saved: values.saved ?? state.saved, hidden: values.hidden ?? state.hidden)
+        func isSuperseded(by value: Bool?, requestStartedAt: Date?) -> Bool {
+            guard let value else { return false }
+            return value == enabled || requestStartedAt.map { $0 > confirmedAt } == true
+        }
     }
 
-    mutating func confirm(_ interaction: LobstersSession.StoryInteraction, enabled: Bool) {
+    private var upvoted: Confirmation?
+    private var saved: Confirmation?
+    private var hidden: Confirmation?
+
+    func resolving(_ state: StorySwipeState) -> StorySwipeState {
+        StorySwipeState(upvoted: upvoted?.enabled ?? state.upvoted,
+            saved: saved?.enabled ?? state.saved, hidden: hidden?.enabled ?? state.hidden,
+            requestStartedAt: state.requestStartedAt)
+    }
+
+    mutating func confirm(_ interaction: LobstersSession.StoryInteraction, enabled: Bool,
+                         confirmedAt: Date = Date()) {
+        let confirmation = Confirmation(enabled: enabled, confirmedAt: confirmedAt)
         switch interaction {
-        case .vote: values.upvoted = enabled
-        case .save: values.saved = enabled
-        case .hide: values.hidden = enabled
+        case .vote: upvoted = confirmation
+        case .save: saved = confirmation
+        case .hide: hidden = confirmation
         }
     }
 
     mutating func reconcile(with state: StorySwipeState) {
-        if values.upvoted == state.upvoted { values.upvoted = nil }
-        if values.saved == state.saved { values.saved = nil }
-        if values.hidden == state.hidden { values.hidden = nil }
+        if upvoted?.isSuperseded(by: state.upvoted, requestStartedAt: state.requestStartedAt) == true { upvoted = nil }
+        if saved?.isSuperseded(by: state.saved, requestStartedAt: state.requestStartedAt) == true { saved = nil }
+        if hidden?.isSuperseded(by: state.hidden, requestStartedAt: state.requestStartedAt) == true { hidden = nil }
     }
 }
 
@@ -109,9 +124,9 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
         Task {
             defer { pendingAction = false }
             do {
-                let enabled = try await session.performStoryInteraction(interaction, desiredState: desiredState,
+                let confirmation = try await session.performStoryInteraction(interaction, desiredState: desiredState,
                     shortID: story.short_id, commentsURL: URL(string: story.comments_url))
-                confirmations.confirm(interaction, enabled: enabled)
+                confirmations.confirm(interaction, enabled: confirmation.enabled, confirmedAt: confirmation.confirmedAt)
             } catch is CancellationError {
                 return
             } catch {

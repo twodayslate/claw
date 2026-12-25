@@ -18,6 +18,8 @@ struct StorySwipeState: Equatable {
     var upvoted: Bool? = nil
     var saved: Bool? = nil
     var hidden: Bool? = nil
+    // Optimistic mutations and cached copies retain their original request time.
+    var requestStartedAt: Date? = nil
 }
 
 protocol GenericStory: Codable, Hashable, Identifiable {

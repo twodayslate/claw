@@ -116,6 +116,47 @@ class clawTests: XCTestCase {
         XCTAssertEqual(try StoryListHTMLParser.parse(anonymous, pageURL: url).stories.first?.swipeState, StorySwipeState(upvoted: false, saved: false, hidden: false))
     }
 
+    func testStorySwipeConfirmationsYieldToNewerRequestsIncludingUnchangedValues() {
+        for enabled in [true, false] {
+            var confirmations = StorySwipeConfirmations()
+            for interaction in [LobstersSession.StoryInteraction.vote, .save, .hide] {
+                confirmations.confirm(interaction, enabled: enabled, confirmedAt: Date(timeIntervalSince1970: 200))
+            }
+            var model = StorySwipeState(upvoted: !enabled, saved: !enabled, hidden: !enabled,
+                                       requestStartedAt: Date(timeIntervalSince1970: 100))
+            // A response begun before the actions can arrive after they finish.
+            confirmations.reconcile(with: model)
+            XCTAssertEqual(confirmations.resolving(model).saved, enabled)
+            XCTAssertEqual(confirmations.resolving(model).hidden, enabled)
+            XCTAssertEqual(confirmations.resolving(model).upvoted, enabled)
+            // The next successful request returns the same Boolean values after
+            // another client has reversed the actions. Its timing must win.
+            model.requestStartedAt = Date(timeIntervalSince1970: 300)
+            confirmations.reconcile(with: model)
+            XCTAssertEqual(confirmations.resolving(model), model)
+            XCTAssertEqual(confirmations, StorySwipeConfirmations())
+        }
+    }
+
+    func testStorySwipeConfirmationsOrderFieldsAndHandleRefreshBeforeTaskResumes() {
+        var confirmations = StorySwipeConfirmations()
+        let model = StorySwipeState(upvoted: false, saved: false, hidden: false,
+                                   requestStartedAt: Date(timeIntervalSince1970: 200))
+        // A refresh may publish between webpage confirmation and the caller resuming.
+        confirmations.confirm(.save, enabled: true, confirmedAt: Date(timeIntervalSince1970: 100))
+        confirmations.confirm(.hide, enabled: true, confirmedAt: Date(timeIntervalSince1970: 300))
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model).saved, false)
+        XCTAssertEqual(confirmations.resolving(model).hidden, true, "The same response predates the later Hide")
+        var optimistic = model
+        optimistic.upvoted = true
+        confirmations.reconcile(with: optimistic)
+        XCTAssertEqual(confirmations.resolving(optimistic).hidden, true, "An optimistic vote is not a fresh read")
+        let unknown = StorySwipeState(requestStartedAt: Date(timeIntervalSince1970: 400))
+        confirmations.reconcile(with: unknown)
+        XCTAssertEqual(confirmations.resolving(unknown).hidden, true, "Missing account fields cannot supersede a confirmation")
+    }
+
     func testSettingsIconsFollowPrimaryAccentAppearance() {
         var environment = EnvironmentValues()
         environment.colorScheme = .light
@@ -1861,7 +1902,7 @@ class clawTests: XCTestCase {
 
             let swipeConfirmed = try await session.performStoryInteraction(.vote, desiredState: initialState,
                 shortID: fixtureID, commentsURL: storyURL)
-            XCTAssertEqual(swipeConfirmed, initialState)
+            XCTAssertEqual(swipeConfirmed.enabled, initialState)
             XCTAssertEqual(storyClient.completedNavigationCount, completedNavigations,
                            "A completed swipe vote request must keep the loaded page")
 
@@ -1871,7 +1912,7 @@ class clawTests: XCTestCase {
                 for desiredState in [true, true, false, false] {
                     let confirmed = try await session.performStoryInteraction(interaction, desiredState: desiredState,
                         shortID: fixtureID, commentsURL: storyURL)
-                    XCTAssertEqual(confirmed, desiredState)
+                    XCTAssertEqual(confirmed.enabled, desiredState)
                     let actualState = try await storyClient.callAsyncJavaScript(
                         "return document.getElementById('story_' + shortID).classList.contains(cssClass);",
                         arguments: ["shortID": fixtureID, "cssClass": interaction.cssClass])
@@ -1881,7 +1922,7 @@ class clawTests: XCTestCase {
                 for expected in [true, false] {
                     let confirmed = try await session.performStoryInteraction(interaction, desiredState: nil,
                         shortID: fixtureID, commentsURL: storyURL)
-                    XCTAssertEqual(confirmed, expected, "A neutral action must resolve the current webpage state")
+                    XCTAssertEqual(confirmed.enabled, expected, "A neutral action must resolve the current webpage state")
                 }
             }
 
@@ -1917,7 +1958,7 @@ class clawTests: XCTestCase {
 
                     let confirmed = try await session.performStoryInteraction(interaction, desiredState: desired,
                         shortID: fixtureID, commentsURL: storyURL)
-                    XCTAssertEqual(confirmed, desired)
+                    XCTAssertEqual(confirmed.enabled, desired)
                     let persisted = try await persistedState(interaction)
                     XCTAssertEqual(persisted, desired,
                                    "\(interaction) must persist after another client changes the account")
@@ -1925,7 +1966,7 @@ class clawTests: XCTestCase {
                         try await changeElsewhere(interaction, to: !desired)
                         let toggled = try await session.performStoryInteraction(interaction, desiredState: nil,
                             shortID: fixtureID, commentsURL: storyURL)
-                        XCTAssertEqual(toggled, desired, "A neutral vote must toggle the current server state")
+                        XCTAssertEqual(toggled.enabled, desired, "A neutral vote must toggle the current server state")
                         let toggledState = try await persistedState(interaction)
                         XCTAssertEqual(toggledState, desired)
                     }

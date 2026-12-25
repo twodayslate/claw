@@ -374,9 +374,14 @@ final class LobstersSession: ObservableObject {
         }
     }
 
+    struct StoryInteractionConfirmation {
+        let enabled: Bool
+        let confirmedAt: Date
+    }
+
     /// Apply the displayed state; neutral labels without account state still toggle the webpage.
     func performStoryInteraction(_ interaction: StoryInteraction, desiredState: Bool?,
-                                 shortID: String, commentsURL: URL?) async throws -> Bool {
+                                 shortID: String, commentsURL: URL?) async throws -> StoryInteractionConfirmation {
         let action: Action
         switch interaction {
         case .vote: action = .storyVote(shortID)
@@ -411,9 +416,10 @@ final class LobstersSession: ObservableObject {
                 guard result as? Bool == desired else { throw SessionError.storyActionFailed }
             }
             guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            let confirmation = StoryInteractionConfirmation(enabled: desired, confirmedAt: Date())
             try await confirmStoryInteraction(interaction, shortID: shortID, enabled: desired,
                                               generation: generation)
-            return desired
+            return confirmation
         }
     }
 

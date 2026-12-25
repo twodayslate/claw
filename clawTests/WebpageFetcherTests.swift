@@ -621,6 +621,7 @@ final class WebpageFetcherTests: XCTestCase {
             "Anonymous story",
             isLoadedBy: fetcher
         )
+        let initialRequestTime = try XCTUnwrap(fetcher.story?.swipeState.requestStartedAt)
 
         title = "Authenticated story"
         StoryFetcher.cachedStories.removeAll()
@@ -631,6 +632,7 @@ final class WebpageFetcherTests: XCTestCase {
             "Authenticated story",
             isLoadedBy: fetcher
         )
+        XCTAssertGreaterThan(try XCTUnwrap(fetcher.story?.swipeState.requestStartedAt), initialRequestTime)
     }
 
     @MainActor
@@ -1050,6 +1052,7 @@ extension WebpageFetcherTests {
             }
             try await fetcher.load()
             XCTAssertEqual(fetcher.items.map(\.short_id), ["good"])
+            let initialRequestTime = try XCTUnwrap(fetcher.items.first?.swipeState.requestStartedAt)
             XCTAssertEqual(fetcher.skippedStoryCount, 1)
             XCTAssertEqual(fetcher.page, 2)
             responseHTML = "<html><h1>Temporary server error</h1></html>"
@@ -1059,16 +1062,21 @@ extension WebpageFetcherTests {
             } catch {}
             XCTAssertTrue(fetcher.loadFailed)
             XCTAssertEqual(fetcher.items.map(\.short_id), ["good"])
+            XCTAssertEqual(fetcher.items.first?.swipeState.requestStartedAt, initialRequestTime,
+                           "Failed refreshes must not make retained account state authoritative")
             XCTAssertEqual(fetcher.skippedStoryCount, 1)
             XCTAssertEqual(fetcher.page, 2, "A failed refresh must preserve the pagination cursor")
             responseHTML = "<ol class='stories'><li class='story' data-shortid='next'><h2 class='link'><a class='u-url' href='/s/next'>Next</a></h2></li></ol>"
             try await fetcher.more(fetcher.items.last)
             XCTAssertTrue(requestedPaths.last?.hasSuffix("/page/2") == true)
             XCTAssertEqual(fetcher.items.map(\.short_id), ["good", "next"])
+            XCTAssertEqual(fetcher.items.first?.swipeState.requestStartedAt, initialRequestTime)
+            XCTAssertGreaterThan(try XCTUnwrap(fetcher.items.last?.swipeState.requestStartedAt), initialRequestTime)
             XCTAssertEqual(fetcher.skippedStoryCount, 1, "A successful next page must retain the earlier warning")
             XCTAssertFalse(fetcher.loadFailed)
             try await fetcher.load()
             XCTAssertEqual(fetcher.items.map(\.short_id), ["next"])
+            XCTAssertGreaterThan(try XCTUnwrap(fetcher.items.first?.swipeState.requestStartedAt), initialRequestTime)
             XCTAssertEqual(fetcher.skippedStoryCount, 0)
             fetcher.invalidateContent()
             XCTAssertTrue(fetcher.items.isEmpty)

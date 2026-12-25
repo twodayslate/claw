@@ -27,9 +27,11 @@ struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
     var user_upvoted: Bool? = nil
     var user_saved: Bool? = nil
     var user_hidden: Bool? = nil
+    var swipeStateRequestStartedAt: Date? = nil
 
     var swipeState: StorySwipeState {
-        StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden)
+        StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden,
+                        requestStartedAt: swipeStateRequestStartedAt)
     }
     
     static var placeholder: NewestStory {

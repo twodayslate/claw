@@ -196,10 +196,17 @@ request; a matching cached vote is checked on a fresh page before confirmation.
 Profile votes with unknown account state read the current state before toggling.
 The app continues to support iOS 26; gesture settings and swipe actions require iOS 27.
 
-`testStorySaveAndHideConfirmationsSurviveHeaderVotes` uses the local rate-limit
-fixture's `/_claw_test/story_action_snapshot` control to hold the native detail's
-save/hide fields stale while real WebKit actions and vote refreshes continue. This verifies that confirmed
-save/hide labels survive independent header votes until their model fields catch up.
+`testStorySaveAndHideConfirmationsSurviveHeaderVotes` checks that saved/hidden
+labels remain correct across independent header votes. Model tests also cover
+optimistic updates and responses begun before a completed action.
+
+`testStorySaveConfirmationYieldsToFreshStateAfterRefreshFailure` fails native
+story reads through the local fixture's `/_claw_test/story_action_snapshot`
+control while a real WebKit Save succeeds. Another client then unsaves the story.
+After recovery, a successful refresh must show Save even though the native saved
+field is unchanged from its original value. Account-state snapshots record when
+their request started, so newer successful reads supersede confirmations while
+older responses, cached copies, failed reads, and optimistic changes do not.
 
 `testStorySaveAndUnhideAfterAnotherClientChangesState` uses the fixture's
 `/_claw_test/story_action_state` control to unsave and hide a story outside Claw.
