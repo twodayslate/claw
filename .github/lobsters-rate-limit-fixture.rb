@@ -6,6 +6,14 @@ class ClawRateLimitFixture
   end
 
   def call(env)
+    # Newer Lobsters JSON uses Routes, whose development defaults point at
+    # localhost:3000. Keep links on this disposable instance's isolated port.
+    request = Rack::Request.new(env)
+    if request.scheme == "http" && ["localhost", "127.0.0.1"].include?(request.host)
+      Rails.application.config.action_mailer.default_url_options.merge!(
+        host: request.host, port: request.port, protocol: request.scheme)
+    end
+
     # Simulate another client changing the same account's saved/hidden state.
     if env["PATH_INFO"] == "/_claw_test/story_action_state"
       params = Rack::Request.new(env).params
@@ -15,7 +23,7 @@ class ClawRateLimitFixture
         if env["REQUEST_METHOD"] == "POST"
           if params.key?("saved")
             if params["saved"] == "true"
-              SavedStory.save_story_for_user(story.id, user.id)
+              SavedStory.where(story: story, user: user).first_or_create!
             else
               SavedStory.where(story: story, user: user).delete_all
             end
@@ -50,12 +58,10 @@ class ClawRateLimitFixture
             File.delete(feed_failure_path) if File.exist?(feed_failure_path)
           end
           if params.key?("upvoted")
-            Vote.vote_thusly_on_story_or_comment_for_user_because(
-              params["upvoted"] == "true" ? 1 : 0, story.id, nil, user.id, nil)
+            set_story_vote(story, user, params["upvoted"] == "true")
           end
           if params.key?("author_upvoted")
-            Vote.vote_thusly_on_story_or_comment_for_user_because(
-              params["author_upvoted"] == "true" ? 1 : 0, story.id, nil, author.id, nil)
+            set_story_vote(story, author, params["author_upvoted"] == "true")
           end
         end
         {upvoted: Vote.exists?(story: story, user: user, comment_id: nil, vote: 1),
@@ -166,6 +172,17 @@ class ClawRateLimitFixture
       limit: 4
     }
     Rack::Attack.throttled_responder.call(Rack::Request.new(env))
+  end
+
+  private
+
+  def set_story_vote(story, user, upvoted)
+    if Vote.respond_to?(:on)
+      Vote.on(vote: upvoted ? 1 : 0, story: story, user: user)
+    else
+      Vote.vote_thusly_on_story_or_comment_for_user_because(
+        upvoted ? 1 : 0, story.id, nil, user.id, nil)
+    end
   end
 end
 

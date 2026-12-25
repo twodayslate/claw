@@ -268,6 +268,20 @@ class clawTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(NewestStory.self, from: malformed))
     }
 
+    func testUserStoriesDecodeNullDescriptionsAsEmpty() throws {
+        let article = NewestStory.placeholder
+        var link = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(article)) as? [String: Any])
+        link["description"] = NSNull()
+        let page = try JSONSerialization.data(withJSONObject: [link])
+        let stories = try JSONDecoder().decode([NewestStory].self, from: page)
+        XCTAssertEqual(stories.first?.description, "")
+        XCTAssertEqual(stories.first?.url, article.url)
+
+        link["description"] = 42
+        XCTAssertThrowsError(try JSONDecoder().decode(NewestStory.self,
+            from: JSONSerialization.data(withJSONObject: link)))
+    }
+
     func testCommentDepthUsesAvailableWidth() {
         XCTAssertEqual(CommentThreadLayout.maximumIndentLevel(width: 390), 3)
         XCTAssertGreaterThan(CommentThreadLayout.maximumIndentLevel(width: 820), 3)

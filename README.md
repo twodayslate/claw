@@ -196,6 +196,12 @@ request; a matching cached vote is checked on a fresh page before confirmation.
 Profile votes with unknown account state read the current state before toggling.
 The app continues to support iOS 26; gesture settings and swipe actions require iOS 27.
 
+Profile story JSON can contain null URLs for text posts and null descriptions for
+link posts. Both decode as empty strings, matching the native HTML models. The
+disposable fixture supports both Lobsters voting APIs and generates links with
+the instance's loopback port. UI checks scroll to shared fixtures and accept the
+system share sheet's Copy action as either a cell or a button.
+
 `testStorySaveAndHideConfirmationsSurviveHeaderVotes` checks that saved/hidden
 labels remain correct across independent header votes. Model tests also cover
 optimistic updates and responses begun before a completed action.

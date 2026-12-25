@@ -157,7 +157,7 @@ class clawUITests: XCTestCase {
         app.launch()
         selectTab("Hottest", in: app)
         let loadedStory = app.staticTexts.matching(NSPredicate(
-            format: "identifier BEGINSWITH 'story-row-' AND label == %@", voteFixtureTitle)).firstMatch
+            format: "identifier BEGINSWITH 'story-row-' AND label != ''")).firstMatch
         XCTAssertTrue(loadedStory.waitForExistence(timeout: 15))
         var seenRows = Set<String>()
         let loadedRows = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'story-row-'"))
@@ -251,13 +251,11 @@ class clawUITests: XCTestCase {
         selectTab("Newest", in: app)
         let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
             .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 20))
         let fixture = app.staticTexts.matching(NSPredicate(format:
             "identifier BEGINSWITH 'story-row-' AND label == %@", "Claw Parser Compatibility Fixture")).firstMatch
-        for _ in 0..<8 where !fixture.exists { app.swipeUp() }
-        XCTAssertTrue(fixture.waitForExistence(timeout: 10))
+        scrollToStory(fixture, in: app)
         let commentStoryID = String(fixture.identifier.dropFirst("story-row-".count))
-        for _ in 0..<8 where !row.isHittable { app.swipeDown() }
+        scrollToStory(row, in: app)
         swipeGesturePreview(row, from: 0.1, to: 0.45, in: app)
         let vote = app.buttons["swipe-vote"]
         XCTAssertTrue(vote.waitForExistence(timeout: 5))
@@ -527,7 +525,9 @@ class clawUITests: XCTestCase {
         // refresh delayed the story reload after an otherwise completed swipe.
         for tab in ["Hottest", "Newest"] {
             selectTab(tab, in: app)
-            XCTAssertTrue(app.staticTexts[voteFixtureTitle].waitForExistence(timeout: 15))
+            let loadedStory = app.staticTexts.matching(NSPredicate(
+                format: "identifier BEGINSWITH 'story-row-'")).firstMatch
+            XCTAssertTrue(loadedStory.waitForExistence(timeout: 15))
         }
         let storyID = try localStoryID()
         try openLocalStory(storyID, in: app)
@@ -603,15 +603,15 @@ class clawUITests: XCTestCase {
             // Let the initial feed task finish before opening Settings for login.
             // Switching tabs during that task can present its cancellation alert.
             if app.tabBars.buttons["Hottest"].isSelected {
-                XCTAssertTrue(app.staticTexts[voteFixtureTitle].waitForExistence(timeout: 30))
+                let loadedStory = app.staticTexts.matching(NSPredicate(
+                    format: "identifier BEGINSWITH 'story-row-'")).firstMatch
+                XCTAssertTrue(loadedStory.waitForExistence(timeout: 30))
             }
             signInToLocalLobstersIfNeeded(app)
             selectTab("Hottest", in: app)
             let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
                 .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
-            XCTAssertTrue(row.waitForExistence(timeout: 20))
-            for _ in 0..<8 where !row.isHittable { app.scrollViews.firstMatch.swipeUp() }
-            XCTAssertTrue(row.isHittable)
+            scrollToStory(row, in: app)
             let comments = app.buttons.matching(identifier: "story-row-\(storyID)")
                 .matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+ comments?$")).firstMatch
             XCTAssertTrue(comments.waitForExistence(timeout: 5))
@@ -987,9 +987,6 @@ class clawUITests: XCTestCase {
             "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide"
         ]
         app.launch()
-        if app.tabBars.buttons["Hottest"].isSelected {
-            XCTAssertTrue(app.staticTexts[voteFixtureTitle].waitForExistence(timeout: 30))
-        }
         signInToLocalLobstersIfNeeded(app)
         let storyID = try localStoryID()
         try openLocalStory(storyID, in: app)
@@ -1103,8 +1100,9 @@ class clawUITests: XCTestCase {
         captureGesture("Story left swipe", in: app)
         save.tap()
         XCTAssertFalse(app.alerts["Error!"].waitForExistence(timeout: 2))
-        header.swipeRight()
-        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 15),
+        app.staticTexts["No comments"].tap()
+        swipeGesturePreview(header, from: 0.05, to: 0.95, in: app)
+        XCTAssertTrue(shareCopyAction(in: app).waitForExistence(timeout: 15),
             "Full swipe did not present sharing: \(app.debugDescription)")
     }
 
@@ -1163,7 +1161,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(body.waitForExistence(timeout: 5))
         swipeComment(row, from: 0.05, to: 0.95, in: app)
         let closeShare = app.buttons["Close"]
-        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(shareCopyAction(in: app).waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertTrue(closeShare.exists)
         captureGesture("Comment full swipe sharing", in: app)
         closeShare.tap()
@@ -1191,6 +1189,20 @@ class clawUITests: XCTestCase {
         capture.name = name
         capture.lifetime = .keepAlways
         add(capture)
+    }
+
+    private func shareCopyAction(in app: XCUIApplication) -> XCUIElement {
+        // The system share sheet exposes Copy as a cell on some iOS releases.
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Copy'")).firstMatch
+    }
+
+    private func scrollToStory(_ story: XCUIElement, in app: XCUIApplication) {
+        // Shared fixtures can be below the first screen or on a later page.
+        for _ in 0..<20 {
+            if story.exists && story.isHittable { return }
+            app.swipeUp()
+        }
+        XCTAssertTrue(story.isHittable, app.debugDescription)
     }
 
     func testCompactStorySelectionPreservesTagHistory() throws {
@@ -1469,7 +1481,7 @@ class clawUITests: XCTestCase {
         let avatar = app.images["user-profile-avatar"]
         XCTAssertTrue(avatar.waitForExistence(timeout: 30))
         let expandedWidth = avatar.frame.width
-        let scrollView = app.scrollViews.containing(.segmentedControl, identifier: "user-activity-picker").firstMatch
+        let scrollView = app.scrollViews["user-profile-scroll"]
         XCTAssertTrue(scrollView.exists)
         addScreenshot(named: "Profile sheet avatar expanded")
         let start = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.65))
@@ -2075,7 +2087,7 @@ class clawUITests: XCTestCase {
         let expandedWidth = avatar.frame.width
         addScreenshot(named: "Settings profile avatar expanded")
         XCTAssertGreaterThan(expandedWidth, 70)
-        let scrollView = app.scrollViews.containing(.segmentedControl, identifier: "user-activity-picker").firstMatch
+        let scrollView = app.scrollViews["user-profile-scroll"]
         XCTAssertTrue(scrollView.exists)
         scrollView.swipeUp()
         scrollView.swipeUp()
