@@ -947,6 +947,8 @@ class clawUITests: XCTestCase {
 
     private func checkProfileTitleAndAvatarWhileScrolling(rightToLeft: Bool) throws {
         _ = try localBaseURL()
+        addTeardownBlock { try self.setProfileResponseHeld(false) }
+        try setProfileResponseHeld(true)
         let app = configuredApplication()
         app.launchArguments += ["-contentViewSelection", "Hottest"]
         if rightToLeft {
@@ -966,10 +968,17 @@ class clawUITests: XCTestCase {
         let bar = app.navigationBars["test"]
         let avatar = app.images["user-profile-avatar"]
         let name = bar.staticTexts["user-profile-name"]
+        let loading = app.staticTexts["Loading profile"]
+        XCTAssertTrue(loading.waitForExistence(timeout: 5))
+        XCTAssertFalse(avatar.exists)
         XCTAssertTrue(name.waitForExistence(timeout: 5), "The username must be available while profile content loads.")
         let loadingTitleFrame = name.frame
         let loadingBarFrame = bar.frame
+        XCTAssertTrue(loading.exists, "The first title frame must be captured before the profile response is released.")
+        addScreenshot(named: "Profile title with the response held")
+        try setProfileResponseHeld(false)
         XCTAssertTrue(avatar.waitForExistence(timeout: 20))
+        XCTAssertTrue(loading.waitForNonExistence(timeout: 5))
         XCTAssertEqual(name.frame.midX, loadingTitleFrame.midX, accuracy: 1)
         XCTAssertEqual(name.frame.midY, loadingTitleFrame.midY, accuracy: 1)
         XCTAssertEqual(name.frame.width, loadingTitleFrame.width, accuracy: 1)
@@ -1031,6 +1040,21 @@ class clawUITests: XCTestCase {
         }
         XCTAssertEqual(avatar.frame.width, expandedWidth, accuracy: 2)
         checkTitle("returned to top")
+    }
+
+    private func setProfileResponseHeld(_ held: Bool) throws {
+        let url = try XCTUnwrap(URL(string: "/_claw_test/profile_loading", relativeTo: localBaseURL()))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("held=\(held)".utf8)
+        let completed = expectation(description: "\(held ? "Hold" : "Release") local profile response")
+        URLSession.shared.dataTask(with: request) { _, response, error in
+            XCTAssertNil(error)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+            completed.fulfill()
+        }.resume()
+        wait(for: [completed], timeout: 30)
     }
 
     func testSignedInProfileShowsSubmittedStoryAndOpensIt() throws {
