@@ -719,6 +719,69 @@ class clawUITests: XCTestCase {
         }
     }
 
+    func testStorySwipeVoteAfterAnotherClientChangesVote() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let original = try feedSwipeVoteFixture(blocked: false)
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.feedSwipeVoteFixture(blocked: false, upvoted: original.upvoted)
+        }
+        _ = try feedSwipeVoteFixture(upvoted: false)
+        app.launchArguments += ["-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let votes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+        func waitForVote(upvoted: Bool) -> XCUIElement {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                votes.allElementsBoundByIndex.contains {
+                    $0.isHittable && $0.isEnabled && $0.label == (upvoted ? "Remove upvote" : "Upvote")
+                }
+            }, object: app)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+            return votes.allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled } ?? votes.firstMatch
+        }
+        // Retain an upvoted webpage, then remove the vote outside Claw.
+        waitForVote(upvoted: false).tap()
+        _ = waitForVote(upvoted: true)
+        _ = try feedSwipeVoteFixture(upvoted: false)
+        let scroll = app.scrollViews.containing(.any, identifier: "story-title-\(storyID)").firstMatch
+        XCTAssertTrue(scroll.exists)
+        scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).press(forDuration: 0.1,
+            thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        _ = waitForVote(upvoted: false)
+        let titles = app.descendants(matching: .any).matching(identifier: "story-title-\(storyID)")
+        var header: XCUIElement { titles.allElementsBoundByIndex.first { $0.isHittable } ?? titles.firstMatch }
+        let swipe = app.buttons["swipe-vote"]
+        func revealVote(label: String? = nil) {
+            for _ in 0..<12 {
+                swipeGesturePreview(header, from: 0.1, to: 0.6, in: app)
+                // The native refresh can replace the row during the first swipe.
+                if !swipe.waitForExistence(timeout: 2) { continue }
+                if swipe.isEnabled && (label == nil || swipe.label == label) { return }
+                app.staticTexts["No comments"].tap()
+            }
+            XCTFail("The refreshed vote action did not become available")
+        }
+        revealVote(label: "Upvote")
+        swipe.tap()
+        revealVote()
+        let persisted = try feedSwipeVoteFixture()
+        app.buttons["Close"].tap()
+        try openLocalStory(storyID, in: app)
+        _ = waitForVote(upvoted: persisted.upvoted)
+        revealVote(label: persisted.upvoted ? "Unvote" : "Upvote")
+        captureGesture("Reopened story after Upvote — server upvoted \(persisted.upvoted)", in: app)
+        XCTAssertTrue(persisted.upvoted, "Upvote must persist after another client removes the vote")
+        XCTAssertEqual(swipe.label, "Unvote")
+    }
+
     func testStorySaveAndUnhideAfterAnotherClientChangesState() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         let original = try storyActionState()

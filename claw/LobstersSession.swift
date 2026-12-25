@@ -385,9 +385,9 @@ final class LobstersSession: ObservableObject {
         }
         return try await perform(action) {
             let generation = try authenticatedGeneration()
-            // Saved/hidden state and form actions may have changed in another client.
+            // Form actions and the direction of a neutral toggle need current account state.
             try await ensureStoryPage(shortID: shortID, commentsURL: commentsURL,
-                                      refresh: interaction != .vote)
+                                      refresh: interaction != .vote || desiredState == nil)
             guard isCurrentSession(generation) else { throw SessionError.signedOut }
             let desired: Bool
             if let desiredState {
@@ -741,13 +741,15 @@ final class LobstersSession: ObservableObject {
     ) async throws {
         var actionError: Error?
         do {
-            let result = try await storyWebClient.callAsyncJavaScript(
-                script,
-                arguments: [
-                    "shortID": shortID,
-                    "desiredState": desiredState
-                ]
-            )
+            let arguments: [String: Any] = ["shortID": shortID, "desiredState": desiredState]
+            var result = try await storyWebClient.callAsyncJavaScript(script, arguments: arguments)
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            if (result as? [String: Any])?["stage"] as? String == "already-matched" {
+                // Revalidate a retained story match on its current server page.
+                try await ensureStoryPage(shortID: shortID, commentsURL: nil, refresh: true)
+                guard isCurrentSession(generation) else { throw SessionError.signedOut }
+                result = try await storyWebClient.callAsyncJavaScript(script, arguments: arguments)
+            }
             let values = result as? [String: Any]
             let reportedState = values?["upvoted"] as? Bool
             let stage = values?["stage"] as? String ?? "missing"
@@ -769,9 +771,8 @@ final class LobstersSession: ObservableObject {
             guard reportedState == desiredState, pageError == nil else {
                 throw SessionError.voteDidNotChange
             }
-            // The Lobsters handler completed its request and updated the DOM.
-            // The native model is updated optimistically by StoryView, so a full
-            // document reload is unnecessary on the successful path.
+            // The handler completed its request, or a fresh document confirmed the state.
+            // StoryView updates its native model optimistically; no follow-up reload is needed.
             return
         } catch {
             // The webpage action can finish before WebKit reports a JavaScript
