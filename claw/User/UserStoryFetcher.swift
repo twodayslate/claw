@@ -23,24 +23,31 @@ final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
     }
 
     static func confirmInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String,
-                                   enabled: Bool, score: String? = nil) {
+                                   enabled: Bool, refreshedStory: NewestStory? = nil) {
         liveFetchers.removeAll { $0.value == nil }
         for fetcher in liveFetchers.compactMap(\.value) {
-            fetcher.confirmInteraction(interaction, shortID: shortID, enabled: enabled, score: score)
+            fetcher.confirmInteraction(interaction, shortID: shortID, enabled: enabled,
+                                       refreshedStory: refreshedStory)
         }
     }
 
+    static func containsStory(shortID: String) -> Bool {
+        liveFetchers.contains { $0.value?.items.contains { $0.short_id == shortID } == true }
+    }
+
     private func confirmInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String,
-                                    enabled: Bool, score: String?) {
+                                    enabled: Bool, refreshedStory: NewestStory?) {
         guard let index = items.firstIndex(where: { $0.short_id == shortID }) else { return }
         var story = items[index]
         switch interaction {
         case .vote:
-            // Profile JSON has no account state and may predate votes from another screen.
-            let confirmedScore = LobstersHTMLParser.score(from: score)
-            story.score = confirmedScore.value
-            story.score_is_hidden = confirmedScore.isHidden
-            story.score_is_unavailable = confirmedScore.isUnavailable
+            // The retained webpage adjusts its old score locally. Only a fresh
+            // server read can reconcile votes made by other accounts meanwhile.
+            if let refreshedStory, refreshedStory.short_id == shortID {
+                story.score = refreshedStory.score
+                story.score_is_hidden = refreshedStory.score_is_hidden
+                story.score_is_unavailable = refreshedStory.score_is_unavailable
+            }
             story.user_upvoted = enabled
         case .save:
             story.user_saved = enabled

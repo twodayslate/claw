@@ -1738,15 +1738,18 @@ extension WebpageFetcherTests {
 
         UserStoryFetcher.confirmInteraction(.save, shortID: lastStory.id, enabled: true)
         UserStoryFetcher.confirmInteraction(.hide, shortID: lastStory.id, enabled: true)
-        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, score: "17")
-        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, score: "17")
+        var refreshedStory = lastStory
+        refreshedStory.score = 17
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, refreshedStory: refreshedStory)
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, refreshedStory: refreshedStory)
         let voted = try XCTUnwrap(stories.items.last)
         XCTAssertEqual(voted.score, 17, "Use the confirmed score even when the public profile is stale or has no account state")
         XCTAssertEqual(otherProfile.items.first?.score, 17, "Every loaded profile must receive the confirmed score")
         XCTAssertEqual(voted.swipeState, StorySwipeState(upvoted: true, saved: true, hidden: true))
         XCTAssertEqual(voted.id, lastStory.id)
         XCTAssertNotEqual(voted, lastStory, "SwiftUI must recognize changed values with the same story identity")
-        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: false, score: "16")
+        refreshedStory.score = 16
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: false, refreshedStory: refreshedStory)
         XCTAssertEqual(stories.items.last?.score, 16)
         XCTAssertEqual(otherProfile.items.first?.score, 16)
         stories.clearConfirmedInteractions()
@@ -1754,8 +1757,13 @@ extension WebpageFetcherTests {
         XCTAssertEqual(stories.items.last?.score, 16, "Changing accounts must retain the public score")
         XCTAssertEqual(stories.items.map(\.id), loadedIDs)
         XCTAssertEqual(stories.page, cursor)
-        for (score, hidden, unavailable) in [("~", true, false), ("", false, true)] {
-            UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, score: score)
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true)
+        XCTAssertEqual(stories.items.last?.score, 16, "A failed score refresh must retain the last loaded value")
+        XCTAssertEqual(stories.items.last?.user_upvoted, true, "The completed vote still updates account state")
+        for (hidden, unavailable) in [(true, false), (false, true)] {
+            refreshedStory.score_is_hidden = hidden
+            refreshedStory.score_is_unavailable = unavailable
+            UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, refreshedStory: refreshedStory)
             XCTAssertEqual(stories.items.last?.score_is_hidden, hidden)
             XCTAssertEqual(stories.items.last?.score_is_unavailable, unavailable)
         }

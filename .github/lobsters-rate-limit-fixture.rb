@@ -14,6 +14,7 @@ class ClawRateLimitFixture
       state = Rails.application.executor.wrap do
         story = Story.find_by!(short_id: params.fetch("story_id"))
         user = User.find_by!(username: "test")
+        author = User.find_by!(username: "System")
         if env["REQUEST_METHOD"] == "POST"
           if params["blocked"] == "true"
             File.write("#{feed_failure_path}.tmp", Time.now.to_i.to_s)
@@ -25,8 +26,13 @@ class ClawRateLimitFixture
             Vote.vote_thusly_on_story_or_comment_for_user_because(
               params["upvoted"] == "true" ? 1 : 0, story.id, nil, user.id, nil)
           end
+          if params.key?("author_upvoted")
+            Vote.vote_thusly_on_story_or_comment_for_user_because(
+              params["author_upvoted"] == "true" ? 1 : 0, story.id, nil, author.id, nil)
+          end
         end
-        {upvoted: Vote.exists?(story: story, user: user, comment_id: nil, vote: 1), score: story.reload.score}
+        {upvoted: Vote.exists?(story: story, user: user, comment_id: nil, vote: 1),
+         authorUpvoted: Vote.exists?(story: story, user: author, comment_id: nil, vote: 1), score: story.reload.score}
       end
       return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(state)]]
     end

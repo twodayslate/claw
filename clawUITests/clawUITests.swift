@@ -372,6 +372,85 @@ class clawUITests: XCTestCase {
         XCTAssertEqual(profileScore, serverScore, "Profile score must match the confirmed story score")
     }
 
+    func testProfileStorySwipeVoteUsesFreshScoreAfterAnotherAccountVotes() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let original = try feedSwipeVoteFixture(blocked: false)
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.feedSwipeVoteFixture(blocked: false, upvoted: original.upvoted,
+                                             authorUpvoted: original.authorUpvoted)
+        }
+        let baseline = try feedSwipeVoteFixture(upvoted: false, authorUpvoted: true)
+        let base = try localBaseURL()
+        let storyID = try localStoryID()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
+        var title: XCUIElement {
+            let matches = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+                .matching(NSPredicate(format: "label == %@", voteFixtureTitle))
+            return matches.allElementsBoundByIndex.first { $0.isHittable } ?? matches.firstMatch
+        }
+        var score: XCUIElement {
+            let matches = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+                .matching(NSPredicate(format: "label MATCHES %@", "^-?[0-9]+$"))
+            return matches.allElementsBoundByIndex.first { $0.isHittable } ?? matches.firstMatch
+        }
+        for _ in 0..<12 where !title.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(title.isHittable)
+        title.tap()
+        let header = app.buttons.matching(identifier: "story-vote-\(storyID)").firstMatch
+        let headerReady = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "label == 'Upvote' AND enabled == true"), object: header)
+        XCTAssertEqual(XCTWaiter.wait(for: [headerReady], timeout: 30), .completed)
+        header.tap()
+        let voted = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "label == 'Remove upvote' AND enabled == true"), object: header)
+        XCTAssertEqual(XCTWaiter.wait(for: [voted], timeout: 30), .completed)
+        let back = app.navigationBars.buttons["System"]
+        if back.exists { back.tap() } else { app.buttons["BackButton"].tap() }
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(Int(score.label), baseline.score + 1)
+
+        // Change another account's vote, then push a fresh profile through the
+        // author link. An external deep link would also refresh retained WebKit.
+        let external = try feedSwipeVoteFixture(authorUpvoted: false)
+        let authors = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "via System "))
+        try XCTUnwrap(authors.allElementsBoundByIndex.first { $0.isHittable }).tap()
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["user-profile-name"].firstMatch.waitForExistence(timeout: 30))
+        for _ in 0..<24 where !title.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "label == %@", String(external.score)), object: score)
+        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 30), .completed)
+
+        swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
+        let swipe = app.buttons["swipe-vote"]
+        XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        swipe.tap()
+        swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
+        XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        let finished = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "label == 'Upvote' AND enabled == true"), object: swipe)
+        XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 30), .completed)
+        let server = try feedSwipeVoteFixture()
+        captureGesture("Profile score after another account votes — server score \(server.score)", in: app)
+        XCTAssertFalse(server.upvoted)
+        XCTAssertEqual(Int(score.label), server.score,
+                       "A fresh profile must not receive an older retained webpage's score")
+    }
+
     func testProfileStorySwipeVoteUpdatesScoreAndSurvivesActivityChanges() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         let base = try localBaseURL()
@@ -591,17 +670,22 @@ class clawUITests: XCTestCase {
 
     private struct FeedSwipeVoteState: Decodable {
         let upvoted: Bool
+        let authorUpvoted: Bool
         let score: Int
     }
 
-    private func feedSwipeVoteFixture(blocked: Bool? = nil, upvoted: Bool? = nil) throws -> FeedSwipeVoteState {
+    private func feedSwipeVoteFixture(blocked: Bool? = nil, upvoted: Bool? = nil,
+                                     authorUpvoted: Bool? = nil) throws -> FeedSwipeVoteState {
         var components = try XCTUnwrap(URLComponents(url: localBaseURL(), resolvingAgainstBaseURL: true))
         components.path = "/_claw_test/feed_swipe_vote"
         components.queryItems = [URLQueryItem(name: "story_id", value: try localStoryID())]
         if let blocked { components.queryItems?.append(URLQueryItem(name: "blocked", value: String(blocked))) }
         if let upvoted { components.queryItems?.append(URLQueryItem(name: "upvoted", value: String(upvoted))) }
+        if let authorUpvoted {
+            components.queryItems?.append(URLQueryItem(name: "author_upvoted", value: String(authorUpvoted)))
+        }
         var request = URLRequest(url: try XCTUnwrap(components.url))
-        if blocked != nil || upvoted != nil { request.httpMethod = "POST" }
+        if blocked != nil || upvoted != nil || authorUpvoted != nil { request.httpMethod = "POST" }
         let response = FeedSwipeVoteResponse()
         let completed = expectation(description: "Configure or read the local feed swipe fixture")
         URLSession.shared.dataTask(with: request) { data, urlResponse, error in
