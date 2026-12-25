@@ -303,6 +303,75 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(body.exists, "Account gestures must keep the signed-out comment unchanged")
     }
 
+    func testProfileStorySwipeVoteReconcilesDetailChanges() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let base = try localBaseURL()
+        let storyID = try localStoryID()
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        try openLocalStory(storyID, in: app)
+        let headerVotes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+        func visibleHeaderVote() -> XCUIElement? {
+            headerVotes.allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled }
+        }
+        func waitForHeader(upvoted: Bool? = nil) -> XCUIElement {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let vote = visibleHeaderVote() else { return false }
+                return upvoted == nil || vote.label == (upvoted == true ? "Remove upvote" : "Upvote")
+            }, object: app)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 60), .completed)
+            return visibleHeaderVote() ?? headerVotes.firstMatch
+        }
+        var headerVote: XCUIElement { visibleHeaderVote() ?? headerVotes.firstMatch }
+        _ = waitForHeader()
+        let initialUpvoted = headerVote.label == "Remove upvote"
+        let initialScore = try XCTUnwrap(Int(headerVote.staticTexts.firstMatch.label))
+        app.buttons["Close"].tap()
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 20))
+        // Profile metadata inserts content above the stories when its request completes.
+        XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
+        let title = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+        for _ in 0..<12 where !title.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(title.isHittable)
+        title.tap()
+        waitForHeader(upvoted: initialUpvoted).tap()
+        _ = waitForHeader(upvoted: !initialUpvoted)
+        let back = app.navigationBars.buttons["System"]
+        if back.exists { back.tap() } else { app.buttons["BackButton"].tap() }
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        let score = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+$")).firstMatch
+        let profileScoreAfterDetailVote = try XCTUnwrap(Int(score.label))
+        swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
+        let swipe = app.buttons["swipe-vote"]
+        XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        swipe.tap()
+        swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
+        XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "label == %@ AND enabled == true", initialUpvoted ? "Unvote" : "Upvote"), object: swipe)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+        let profileScore = try XCTUnwrap(Int(score.label))
+        captureGesture("Profile score after detail and swipe votes", in: app)
+        try openLocalStory(storyID, in: app)
+        _ = waitForHeader(upvoted: initialUpvoted)
+        let serverScore = try XCTUnwrap(Int(headerVote.staticTexts.firstMatch.label))
+        XCTAssertEqual(serverScore, initialScore, "The two actions should restore the original server vote")
+        XCTAssertEqual(profileScoreAfterDetailVote, initialScore + (initialUpvoted ? -1 : 1),
+                       "Returning from detail must show its confirmed vote in the loaded profile")
+        XCTAssertEqual(profileScore, serverScore, "Profile score must match the confirmed story score")
+    }
+
     func testProfileStorySwipeVoteUpdatesScoreAndSurvivesActivityChanges() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         let base = try localBaseURL()
@@ -325,6 +394,8 @@ class clawUITests: XCTestCase {
         app.buttons["Close"].tap()
         app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
         XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 20))
+        // Profile metadata inserts content above the stories when its request completes.
+        XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
         let title = app.staticTexts.matching(identifier: "story-row-\(storyID)")
             .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
         for _ in 0..<12 where !title.isHittable { app.scrollViews.firstMatch.swipeUp() }
@@ -332,8 +403,8 @@ class clawUITests: XCTestCase {
         let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
         let swipe = app.buttons["swipe-vote"]
         func revealVote() {
-            title.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1,
-                thenDragTo: title.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
+            // A short title can make a text-relative drag too short to reveal the row action.
+            swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
             XCTAssertTrue(swipe.waitForExistence(timeout: 5))
         }
         func assertVote(upvoted: Bool, score: Int) {

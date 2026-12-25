@@ -1719,6 +1719,8 @@ extension WebpageFetcherTests {
         var lastStory = NewestStory.placeholder
         lastStory.short_id = "profile-page-two"
         lastStory.score = 10
+        let otherProfile = UserStoryFetcher(username: "test", pageLoader: loader)
+        otherProfile.items = [lastStory]
         var requests = 0
         WebpageURLProtocol.requestHandler = { request in
             let url = try XCTUnwrap(request.url)
@@ -1734,22 +1736,29 @@ extension WebpageFetcherTests {
         let cursor = stories.page
         XCTAssertEqual(loadedIDs.count, 26)
 
-        stories.confirmInteraction(.save, shortID: lastStory.id, enabled: true)
-        stories.confirmInteraction(.hide, shortID: lastStory.id, enabled: true)
-        stories.confirmInteraction(.vote, shortID: lastStory.id, enabled: true)
-        stories.confirmInteraction(.vote, shortID: lastStory.id, enabled: true)
+        UserStoryFetcher.confirmInteraction(.save, shortID: lastStory.id, enabled: true)
+        UserStoryFetcher.confirmInteraction(.hide, shortID: lastStory.id, enabled: true)
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, score: "17")
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, score: "17")
         let voted = try XCTUnwrap(stories.items.last)
-        XCTAssertEqual(voted.score, 11, "The public profile initially has no per-account vote state")
+        XCTAssertEqual(voted.score, 17, "Use the confirmed score even when the public profile is stale or has no account state")
+        XCTAssertEqual(otherProfile.items.first?.score, 17, "Every loaded profile must receive the confirmed score")
         XCTAssertEqual(voted.swipeState, StorySwipeState(upvoted: true, saved: true, hidden: true))
         XCTAssertEqual(voted.id, lastStory.id)
         XCTAssertNotEqual(voted, lastStory, "SwiftUI must recognize changed values with the same story identity")
-        stories.confirmInteraction(.vote, shortID: lastStory.id, enabled: false)
-        XCTAssertEqual(stories.items.last?.score, 10)
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: false, score: "16")
+        XCTAssertEqual(stories.items.last?.score, 16)
+        XCTAssertEqual(otherProfile.items.first?.score, 16)
         stories.clearConfirmedInteractions()
         XCTAssertEqual(stories.items.last?.swipeState, StorySwipeState())
-        XCTAssertEqual(stories.items.last?.score, 10, "Changing accounts must retain the public score")
+        XCTAssertEqual(stories.items.last?.score, 16, "Changing accounts must retain the public score")
         XCTAssertEqual(stories.items.map(\.id), loadedIDs)
         XCTAssertEqual(stories.page, cursor)
+        for (score, hidden, unavailable) in [("~", true, false), ("", false, true)] {
+            UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, score: score)
+            XCTAssertEqual(stories.items.last?.score_is_hidden, hidden)
+            XCTAssertEqual(stories.items.last?.score_is_unavailable, unavailable)
+        }
         XCTAssertEqual(requests, 2, "Confirmed actions must preserve loaded pages without reloading page one")
     }
 

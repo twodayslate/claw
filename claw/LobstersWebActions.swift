@@ -65,9 +65,13 @@ enum LobstersWebActions {
     static let storyVote = """
     const story = document.getElementById('story_' + shortID);
     if (!story) return { upvoted: null, stage: 'locate-story', error: 'Story not found' };
+    const score = () => {
+      const voter = story.querySelector('.voters .upvoter');
+      return voter?.getAttribute('title') || voter?.textContent || null;
+    };
     const currentState = story.classList.contains('upvoted');
     if (currentState === desiredState) {
-      return { upvoted: currentState, stage: 'already-matched' };
+      return { upvoted: currentState, score: score(), stage: 'already-matched' };
     }
     const voter = story.querySelector('a.upvoter');
     if (!voter) {
@@ -87,7 +91,8 @@ enum LobstersWebActions {
       await waitForVoteState(story, desiredState);
       return {
         ...requestDetails,
-        upvoted: story.classList.contains('upvoted')
+        upvoted: story.classList.contains('upvoted'),
+        score: score()
       };
     } catch (error) {
       return {

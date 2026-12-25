@@ -26,9 +26,7 @@ struct UserActivityView: View {
                 } else {
                     ForEach(stories.items) { story in
                         VStack(spacing: 0) {
-                            StoryListCellView(story: story, onInteractionConfirmed: { interaction, enabled in
-                                stories.confirmInteraction(interaction, shortID: story.short_id, enabled: enabled)
-                            })
+                            StoryListCellView(story: story)
                                 .task {
                                     do { try await stories.more(story) }
                                     catch is CancellationError { return }

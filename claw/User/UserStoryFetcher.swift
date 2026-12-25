@@ -2,6 +2,13 @@ import Foundation
 
 @MainActor
 final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
+    private final class WeakReference {
+        weak var value: UserStoryFetcher?
+
+        init(_ value: UserStoryFetcher) { self.value = value }
+    }
+
+    private static var liveFetchers = [WeakReference]()
     private static let storiesPerPage = 25
 
     let username: String
@@ -11,16 +18,29 @@ final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
     init(username: String, pageLoader: LobstersPageLoader = .shared) {
         self.username = username
         self.pageLoader = pageLoader
+        super.init()
+        Self.liveFetchers.append(WeakReference(self))
     }
 
-    func confirmInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String, enabled: Bool) {
+    static func confirmInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String,
+                                   enabled: Bool, score: String? = nil) {
+        liveFetchers.removeAll { $0.value == nil }
+        for fetcher in liveFetchers.compactMap(\.value) {
+            fetcher.confirmInteraction(interaction, shortID: shortID, enabled: enabled, score: score)
+        }
+    }
+
+    private func confirmInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String,
+                                    enabled: Bool, score: String?) {
         guard let index = items.firstIndex(where: { $0.short_id == shortID }) else { return }
         var story = items[index]
         switch interaction {
         case .vote:
-            if story.user_upvoted != enabled, story.score_is_hidden != true, story.score_is_unavailable != true {
-                story.score += enabled ? 1 : -1
-            }
+            // Profile JSON has no account state and may predate votes from another screen.
+            let confirmedScore = LobstersHTMLParser.score(from: score)
+            story.score = confirmedScore.value
+            story.score_is_hidden = confirmedScore.isHidden
+            story.score_is_unavailable = confirmedScore.isUnavailable
             story.user_upvoted = enabled
         case .save:
             story.user_saved = enabled

@@ -391,8 +391,9 @@ final class LobstersSession: ObservableObject {
                 arguments: ["shortID": shortID, "cssClass": interaction.cssClass])
             guard let current = current as? Bool else { throw SessionError.storyPageUnavailable }
             let desired = !current
+            var score: String?
             if interaction == .vote {
-                try await performVoteAction(script: LobstersWebActions.storyVote, shortID: shortID,
+                score = try await performVoteAction(script: LobstersWebActions.storyVote, shortID: shortID,
                     desiredState: desired, selector: "#story_\(shortID)", generation: generation)
             } else {
                 let result = try await storyWebClient.callAsyncJavaScript(
@@ -402,6 +403,8 @@ final class LobstersSession: ObservableObject {
                 guard isCurrentSession(generation) else { throw SessionError.signedOut }
                 guard result as? Bool == desired else { throw SessionError.storyActionFailed }
             }
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            UserStoryFetcher.confirmInteraction(interaction, shortID: shortID, enabled: desired, score: score)
             contentRefresher.invalidate()
             return desired
         }
@@ -425,13 +428,15 @@ final class LobstersSession: ObservableObject {
                 throw SessionError.signedOut
             }
 
-            try await performVoteAction(
+            let score = try await performVoteAction(
                 script: LobstersWebActions.storyVote,
                 shortID: shortID,
                 desiredState: upvoted,
                 selector: "#story_\(shortID)",
                 generation: generation
             )
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            UserStoryFetcher.confirmInteraction(.vote, shortID: shortID, enabled: upvoted, score: score)
             contentRefresher.invalidate()
             Self.logger.info(
                 "Story vote confirmed shortID=\(shortID, privacy: .public) desired=\(upvoted)"
@@ -455,7 +460,7 @@ final class LobstersSession: ObservableObject {
                 throw SessionError.signedOut
             }
 
-            try await performVoteAction(
+            _ = try await performVoteAction(
                 script: LobstersWebActions.commentVote,
                 shortID: commentID,
                 desiredState: upvoted,
@@ -700,7 +705,7 @@ final class LobstersSession: ObservableObject {
         desiredState: Bool,
         selector: String,
         generation: UInt
-    ) async throws {
+    ) async throws -> String? {
         var actionError: Error?
         do {
             let result = try await storyWebClient.callAsyncJavaScript(
@@ -734,7 +739,7 @@ final class LobstersSession: ObservableObject {
             // The Lobsters handler completed its request and updated the DOM.
             // The native model is updated optimistically by StoryView, so a full
             // document reload is unnecessary on the successful path.
-            return
+            return values?["score"] as? String
         } catch {
             // The webpage action can finish before WebKit reports a JavaScript
             // bridge error. Verify the persisted page before surfacing failure.
@@ -755,15 +760,24 @@ final class LobstersSession: ObservableObject {
                 throw SessionError.signedOut
             }
             let result = try await storyWebClient.callAsyncJavaScript(
-                "return document.querySelector(selector)?.classList.contains('upvoted') ?? null;",
+                """
+                const item = document.querySelector(selector);
+                const voter = item?.querySelector('.voters .upvoter');
+                return {
+                  upvoted: item?.classList.contains('upvoted') ?? null,
+                  score: voter?.getAttribute('title') || voter?.textContent || null
+                };
+                """,
                 arguments: ["selector": selector]
             )
-            let persistedState = result as? Bool
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            let values = result as? [String: Any]
+            let persistedState = values?["upvoted"] as? Bool
             Self.logger.info(
                 "Vote reload verification shortID=\(shortID, privacy: .public) desired=\(desiredState) persisted=\(String(describing: persistedState), privacy: .public)"
             )
             if persistedState == desiredState {
-                return
+                return values?["score"] as? String
             }
         } catch {
             Self.log(
