@@ -246,6 +246,7 @@ class clawUITests: XCTestCase {
         sidebarAuthor.tap()
         let close = app.buttons["profile-sheet-close"]
         XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.images["user-profile-avatar"].waitForExistence(timeout: 30))
         addScreenshot(named: "Profile opened from the sidebar")
         XCTAssertTrue(close.isHittable, "A split-view profile must be a dismissible sheet.")
         close.tap()
@@ -408,6 +409,7 @@ class clawUITests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'")).firstMatch.tap()
         XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
         XCTAssertFalse(app.buttons["profile-sheet-close"].exists)
+        XCTAssertTrue(app.images["user-profile-avatar"].waitForExistence(timeout: 30))
         let tag = app.descendants(matching: .any)["profile-tag-programming"].firstMatch
         reveal(tag, in: app)
         tag.tap()
@@ -964,8 +966,15 @@ class clawUITests: XCTestCase {
         let bar = app.navigationBars["test"]
         let avatar = app.images["user-profile-avatar"]
         let name = bar.staticTexts["user-profile-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "The username must be available while profile content loads.")
+        let loadingTitleFrame = name.frame
+        let loadingBarFrame = bar.frame
         XCTAssertTrue(avatar.waitForExistence(timeout: 20))
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.frame.midX, loadingTitleFrame.midX, accuracy: 1)
+        XCTAssertEqual(name.frame.midY, loadingTitleFrame.midY, accuracy: 1)
+        XCTAssertEqual(name.frame.width, loadingTitleFrame.width, accuracy: 1)
+        XCTAssertEqual(name.frame.height, loadingTitleFrame.height, accuracy: 1)
+        XCTAssertEqual(bar.frame.height, loadingBarFrame.height, accuracy: 1)
         let expandedWidth = avatar.frame.width
         let scrollView = app.scrollViews.firstMatch
 
