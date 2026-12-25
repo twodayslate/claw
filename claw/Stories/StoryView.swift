@@ -119,7 +119,7 @@ struct StoryView: View {
                                     toggleStoryVote(currentState: story.user_upvoted)
                                 }
                             )
-                            .storySwipeActions(story, allowsAccountActions: canVote && !isVoting,
+                            .storySwipeActions(story, allowsAccountActions: allowsAccountActions && !isVoting,
                                 voteAction: { toggleStoryVote(currentState: story.user_upvoted) })
                             .id(0)
                             .environmentObject(urlToOpen)
@@ -383,10 +383,10 @@ struct StoryView: View {
             willPresentComposer: { commentDraft = nil },
             continuationContent: makeCommentThread,
             swipeActionEnabled: { action, comment in
-                guard canInteract, lobstersSession.activeAction == nil, activeCommentActionID == nil else { return false }
+                guard allowsAccountActions, lobstersSession.activeAction == nil, activeCommentActionID == nil else { return false }
                 switch action {
-                case .vote: return comment.can_vote == true
-                case .reply: return comment.can_reply == true
+                case .vote: return !lobstersSession.isAuthenticated || (canInteract && comment.can_vote == true)
+                case .reply: return !lobstersSession.isAuthenticated || (canInteract && comment.can_reply == true)
                 default: return false
                 }
             }, performSwipeAction: { action, comment in
@@ -401,8 +401,12 @@ struct StoryView: View {
         })
     }
 
+    private var allowsAccountActions: Bool {
+        !isLinkPreview && !story.showingPreviewContent
+    }
+
     private var canVote: Bool {
-        !isLinkPreview && !story.showingPreviewContent && storeModel.owned && lobstersSession.isAuthenticated
+        allowsAccountActions && storeModel.owned && lobstersSession.isAuthenticated
     }
 
     private func makeCommentComposer(_ mode: CommentComposerMode) -> CommentComposerView {

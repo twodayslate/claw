@@ -18,7 +18,7 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .modifier(ConfiguredSwipeActions(preferences: SwipePreferences(scope: .stories),
-                title: title, isEnabled: isEnabled, perform: perform))
+                title: title, isEnabled: isEnabled, perform: perform, requiresSignIn: requiresSignIn))
             .sheet(item: $sharedURL) { ShareSheet(activityItems: [$0]) }
             .errorAlert(error: $error)
             .onChange(of: story.swipeState) { confirmedState = nil }
@@ -49,6 +49,14 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
             allowsAccountActions && store.owned && session.isAuthenticated && session.activeAction == nil && !pendingAction
         case .shareLobsters, .shareStory, .shareCache:
             shareURL(action) != nil
+        default: false
+        }
+    }
+
+    private func requiresSignIn(_ action: SwipeAction) -> Bool {
+        switch action {
+        case .vote, .save, .hide:
+            allowsAccountActions && !session.isAuthenticated && session.activeAction == nil && !pendingAction
         default: false
         }
     }

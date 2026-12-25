@@ -220,6 +220,89 @@ class clawUITests: XCTestCase {
             thenDragTo: origin.withOffset(CGVector(dx: app.frame.width * end, dy: y)))
     }
 
+    func testSignedOutAccountSwipesShowSignInAlert() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "vote",
+            "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide",
+            "-swipe.comments.right.short", "vote", "-swipe.comments.right.long", "none",
+            "-swipe.comments.left.short", "reply", "-swipe.comments.left.long", "reply"
+        ]
+        app.launch()
+        selectTab("Settings", in: app)
+        let signIn = app.buttons["Sign In to Lobsters"]
+        let signOut = app.buttons["Sign Out"]
+        for _ in 0..<6 where !signIn.exists && !signOut.exists { app.collectionViews.firstMatch.swipeUp() }
+        if signOut.exists { signOut.tap() }
+        XCTAssertTrue(signIn.waitForExistence(timeout: 60))
+
+        func expectSignInAlert(_ capture: String? = nil) {
+            let alert = app.alerts["Sign In Required"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            XCTAssertTrue(alert.staticTexts["Sign in to your Lobsters account in Settings to use this gesture."].exists)
+            if let capture { captureGesture(capture, in: app) }
+            alert.buttons["OK"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(app.navigationBars["Reply to ~System"].exists)
+        }
+        let storyID = try localStoryID()
+        selectTab("Newest", in: app)
+        let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        let fixture = app.staticTexts.matching(NSPredicate(format:
+            "identifier BEGINSWITH 'story-row-' AND label == %@", "Claw Parser Compatibility Fixture")).firstMatch
+        for _ in 0..<8 where !fixture.exists { app.swipeUp() }
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10))
+        let commentStoryID = String(fixture.identifier.dropFirst("story-row-".count))
+        for _ in 0..<8 where !row.isHittable { app.swipeDown() }
+        swipeGesturePreview(row, from: 0.1, to: 0.45, in: app)
+        let vote = app.buttons["swipe-vote"]
+        XCTAssertTrue(vote.waitForExistence(timeout: 5))
+        XCTAssertTrue(vote.isEnabled)
+        vote.tap()
+        expectSignInAlert("After sign-in prompt — story list")
+        for action in ["save", "hide"] {
+            swipeGesturePreview(row, from: 0.95, to: 0.55, in: app)
+            let button = app.buttons["swipe-\(action)"]
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+            expectSignInAlert()
+        }
+        swipeGesturePreview(row, from: 0.95, to: 0.05, in: app)
+        expectSignInAlert()
+        XCTAssertTrue(row.exists, "A signed-out hide gesture must keep the story")
+        try openLocalStory(storyID, in: app)
+        let header = app.descendants(matching: .any)["story-title-\(storyID)"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 20))
+        swipeGesturePreview(header, from: 0.1, to: 0.45, in: app)
+        XCTAssertTrue(vote.waitForExistence(timeout: 5))
+        vote.tap()
+        expectSignInAlert("After sign-in prompt — story header")
+        swipeGesturePreview(header, from: 0.1, to: 0.95, in: app)
+        expectSignInAlert()
+        app.staticTexts["No comments"].tap()
+        app.buttons["Close"].tap()
+        try openLocalStory(commentStoryID, in: app)
+        let body = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Parser parent")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 20))
+        let comment = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'toggle-comment-'")).firstMatch
+        swipeComment(comment, from: 0.1, to: 0.45, in: app)
+        XCTAssertTrue(vote.waitForExistence(timeout: 5))
+        vote.tap()
+        expectSignInAlert("After sign-in prompt — comments")
+        swipeComment(comment, from: 0.95, to: 0.55, in: app)
+        let reply = app.buttons["swipe-reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        reply.tap()
+        expectSignInAlert()
+        swipeComment(comment, from: 0.95, to: 0.05, in: app)
+        expectSignInAlert()
+        XCTAssertTrue(body.exists, "Account gestures must keep the signed-out comment unchanged")
+    }
+
     func testProfileStorySwipeVoteUpdatesScoreAndSurvivesActivityChanges() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         let base = try localBaseURL()

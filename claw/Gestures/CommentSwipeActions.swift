@@ -7,6 +7,7 @@ private struct CommentSwipeActions: ViewModifier {
     @Binding var sharedComment: Comment?
     let isEnabled: (SwipeAction, Comment) -> Bool
     let perform: (SwipeAction, Comment) -> Void
+    @EnvironmentObject private var session: LobstersSession
 
     func body(content: Content) -> some View {
         content.modifier(ConfiguredSwipeActions(preferences: SwipePreferences(scope: .comments),
@@ -29,6 +30,8 @@ private struct CommentSwipeActions: ViewModifier {
                 case .shareComment: sharedComment = comment
                 default: perform(action, comment)
                 }
+            }, requiresSignIn: { action in
+                (action == .vote || action == .reply) && !session.isAuthenticated && isEnabled(action, comment)
             }))
     }
 }
