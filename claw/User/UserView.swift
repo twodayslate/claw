@@ -88,8 +88,10 @@ struct UserView: View {
                     }
                     .frame(maxWidth: .infinity).padding()
                 } else {
-                    ProgressView("Loading profile")
-                        .frame(maxWidth: .infinity).padding()
+                    UserProfilePlaceholder(
+                        avatarSize: Layout.profileAvatarSize,
+                        avatarPadding: Layout.profileAvatarPadding
+                    )
                 }
 
                 Picker("Activity", selection: $activity) {
