@@ -156,8 +156,9 @@ class clawUITests: XCTestCase {
         app.launchArguments += ["-tabBarMinimizePreference", "never"]
         app.launch()
         selectTab("Hottest", in: app)
+        // The skeleton rows all use NewestStory.placeholder's short ID.
         let loadedStory = app.staticTexts.matching(NSPredicate(
-            format: "identifier BEGINSWITH 'story-row-' AND label != ''")).firstMatch
+            format: "identifier BEGINSWITH 'story-row-' AND identifier != 'story-row-bmqi6l'")).firstMatch
         XCTAssertTrue(loadedStory.waitForExistence(timeout: 15))
         var seenRows = Set<String>()
         let loadedRows = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'story-row-'"))
@@ -526,7 +527,7 @@ class clawUITests: XCTestCase {
         for tab in ["Hottest", "Newest"] {
             selectTab(tab, in: app)
             let loadedStory = app.staticTexts.matching(NSPredicate(
-                format: "identifier BEGINSWITH 'story-row-'")).firstMatch
+                format: "identifier BEGINSWITH 'story-row-' AND identifier != 'story-row-bmqi6l'")).firstMatch
             XCTAssertTrue(loadedStory.waitForExistence(timeout: 15))
         }
         let storyID = try localStoryID()
@@ -604,7 +605,7 @@ class clawUITests: XCTestCase {
             // Switching tabs during that task can present its cancellation alert.
             if app.tabBars.buttons["Hottest"].isSelected {
                 let loadedStory = app.staticTexts.matching(NSPredicate(
-                    format: "identifier BEGINSWITH 'story-row-'")).firstMatch
+                    format: "identifier BEGINSWITH 'story-row-' AND identifier != 'story-row-bmqi6l'")).firstMatch
                 XCTAssertTrue(loadedStory.waitForExistence(timeout: 30))
             }
             signInToLocalLobstersIfNeeded(app)
