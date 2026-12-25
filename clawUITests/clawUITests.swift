@@ -635,7 +635,12 @@ class clawUITests: XCTestCase {
             let beforeSwipe = try feedSwipeVoteFixture()
             XCTAssertEqual(beforeSwipe.upvoted, !initiallyUpvoted)
             app.navigationBars.buttons["Hottest"].firstMatch.tap()
-            XCTAssertTrue(app.staticTexts["story-feed-load-failed"].waitForExistence(timeout: 20))
+            // The status is above the lazy rows and may be offscreen when the
+            // shared vote fixture is near the bottom of the feed.
+            let refreshFailure = app.staticTexts["story-feed-load-failed"]
+            for _ in 0..<12 where !refreshFailure.exists { app.swipeDown() }
+            XCTAssertTrue(refreshFailure.waitForExistence(timeout: 20))
+            scrollToStory(row, in: app)
             let swipe = app.buttons["swipe-vote"]
             func revealVote() {
                 // Reopen if the presentation captured a disabled in-flight action.
