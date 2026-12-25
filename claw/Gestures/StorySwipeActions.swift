@@ -4,6 +4,7 @@ import SwiftUI
 private struct StorySwipeActions<S: GenericStory>: ViewModifier {
     let story: S
     let allowsAccountActions: Bool
+    let voteAction: (() -> Void)?
     @EnvironmentObject private var session: LobstersSession
     @EnvironmentObject private var store: StoreKitModel
     @State private var confirmedState: StorySwipeState?
@@ -57,6 +58,11 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
             sharedURL = url
             return
         }
+        // Detail headers own their optimistic vote state and error handling.
+        if action == .vote, let voteAction {
+            voteAction()
+            return
+        }
         guard let interaction = LobstersSession.StoryInteraction(rawValue: action.rawValue) else { return }
         pendingAction = true
         Task {
@@ -82,9 +88,11 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
 
 extension View {
     @ViewBuilder
-    func storySwipeActions<S: GenericStory>(_ story: S, allowsAccountActions: Bool = true) -> some View {
+    func storySwipeActions<S: GenericStory>(_ story: S, allowsAccountActions: Bool = true,
+                                            voteAction: (() -> Void)? = nil) -> some View {
         if #available(iOS 27.0, *) {
-            modifier(StorySwipeActions(story: story, allowsAccountActions: allowsAccountActions))
+            modifier(StorySwipeActions(story: story, allowsAccountActions: allowsAccountActions,
+                voteAction: voteAction))
         } else {
             self
         }

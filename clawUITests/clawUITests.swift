@@ -220,6 +220,76 @@ class clawUITests: XCTestCase {
             thenDragTo: origin.withOffset(CGVector(dx: app.frame.width * end, dy: y)))
     }
 
+    func testStorySwipeVoteStaysInSyncWithHeader() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        // Keep both feeds loaded, as in the regression where their background
+        // refresh delayed the story reload after an otherwise completed swipe.
+        for tab in ["Hottest", "Newest"] {
+            selectTab(tab, in: app)
+            XCTAssertTrue(app.staticTexts[voteFixtureTitle].waitForExistence(timeout: 15))
+        }
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let vote = app.buttons["story-vote-\(storyID)"]
+        XCTAssertTrue(vote.waitForExistence(timeout: 20))
+        let initialUpvoted = vote.label == "Remove upvote"
+        let initialScore = try XCTUnwrap(Int(vote.staticTexts.firstMatch.label))
+        let changedScore = initialScore + (initialUpvoted ? -1 : 1)
+        let header = app.descendants(matching: .any)["story-title-\(storyID)"].firstMatch
+        let swipe = app.buttons["swipe-vote"]
+
+        func revealVote() {
+            header.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1,
+                thenDragTo: header.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)))
+            XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        }
+        func assertHeader(upvoted: Bool, score: Int) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+                format: "label == %@ AND enabled == true", upvoted ? "Remove upvote" : "Upvote"), object: vote)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+            XCTAssertTrue(vote.staticTexts[String(score)].exists)
+            XCTAssertFalse(app.alerts["Error!"].exists)
+        }
+        func assertSwipe(upvoted: Bool) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+                format: "label == %@ AND enabled == true", upvoted ? "Unvote" : "Upvote"), object: swipe)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+            // Native swipe presentation disables the underlying header controls.
+            XCTAssertEqual(vote.label, upvoted ? "Remove upvote" : "Upvote")
+        }
+
+        revealVote()
+        swipe.tap()
+        revealVote()
+        assertSwipe(upvoted: !initialUpvoted)
+        captureGesture(initialUpvoted ? "Swipe vote — unvoted" : "Swipe vote — upvoted", in: app)
+
+        // The ordinary button must undo the swipe, rather than resubmit the
+        // same vote using its old model state.
+        app.staticTexts["No comments"].tap()
+        assertHeader(upvoted: !initialUpvoted, score: changedScore)
+        vote.tap()
+        assertHeader(upvoted: initialUpvoted, score: initialScore)
+        vote.tap()
+        assertHeader(upvoted: !initialUpvoted, score: changedScore)
+
+        // Exercise the reverse transition and restore the original vote.
+        revealVote()
+        swipe.tap()
+        revealVote()
+        assertSwipe(upvoted: initialUpvoted)
+        captureGesture(initialUpvoted ? "Swipe vote — upvoted" : "Swipe vote — unvoted", in: app)
+        app.staticTexts["No comments"].tap()
+        assertHeader(upvoted: initialUpvoted, score: initialScore)
+    }
+
     func testStorySwipeShareAndAccountActions() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         let app = configuredApplication()

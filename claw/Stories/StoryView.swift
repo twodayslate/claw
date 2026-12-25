@@ -119,7 +119,8 @@ struct StoryView: View {
                                     toggleStoryVote(currentState: story.user_upvoted)
                                 }
                             )
-                            .storySwipeActions(story, allowsAccountActions: canVote)
+                            .storySwipeActions(story, allowsAccountActions: canVote && !isVoting,
+                                voteAction: { toggleStoryVote(currentState: story.user_upvoted) })
                             .id(0)
                             .environmentObject(urlToOpen)
                             .environmentObject(observableSheet)
