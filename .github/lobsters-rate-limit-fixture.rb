@@ -6,6 +6,136 @@ class ClawRateLimitFixture
   end
 
   def call(env)
+    # Newer Lobsters JSON uses Routes, whose development defaults point at
+    # localhost:3000. Keep links on this disposable instance's isolated port.
+    request = Rack::Request.new(env)
+    if request.scheme == "http" && ["localhost", "127.0.0.1"].include?(request.host)
+      Rails.application.config.action_mailer.default_url_options.merge!(
+        host: request.host, port: request.port, protocol: request.scheme)
+    end
+
+    # Simulate another client changing the same account's saved/hidden state.
+    if env["PATH_INFO"] == "/_claw_test/story_action_state"
+      params = Rack::Request.new(env).params
+      state = Rails.application.executor.wrap do
+        story = Story.find_by!(short_id: params.fetch("story_id"))
+        user = User.find_by!(username: "test")
+        if env["REQUEST_METHOD"] == "POST"
+          if params.key?("saved")
+            if params["saved"] == "true"
+              SavedStory.where(story: story, user: user).first_or_create!
+            else
+              SavedStory.where(story: story, user: user).delete_all
+            end
+          end
+          if params.key?("hidden")
+            if params["hidden"] == "true"
+              HiddenStory.hide_story_for_user(story, user)
+            else
+              HiddenStory.unhide_story_for_user(story, user)
+            end
+          end
+        end
+        {saved: SavedStory.exists?(story: story, user: user), hidden: HiddenStory.exists?(story: story, user: user)}
+      end
+      return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(state)]]
+    end
+
+    # Fail native feed refreshes while real detail and WebKit actions continue.
+    # The control also reads/restores the disposable account's fixture vote.
+    feed_failure_path = Rails.root.join("tmp/claw-feed-swipe-vote")
+    if env["PATH_INFO"] == "/_claw_test/feed_swipe_vote"
+      params = Rack::Request.new(env).params
+      state = Rails.application.executor.wrap do
+        story = Story.find_by!(short_id: params.fetch("story_id"))
+        user = User.find_by!(username: "test")
+        author = User.find_by!(username: "System")
+        if env["REQUEST_METHOD"] == "POST"
+          if params["blocked"] == "true"
+            File.write("#{feed_failure_path}.tmp", Time.now.to_i.to_s)
+            File.rename("#{feed_failure_path}.tmp", feed_failure_path)
+          else
+            File.delete(feed_failure_path) if File.exist?(feed_failure_path)
+          end
+          if params.key?("upvoted")
+            set_story_vote(story, user, params["upvoted"] == "true")
+          end
+          if params.key?("author_upvoted")
+            set_story_vote(story, author, params["author_upvoted"] == "true")
+          end
+        end
+        {upvoted: Vote.exists?(story: story, user: user, comment_id: nil, vote: 1),
+         authorUpvoted: Vote.exists?(story: story, user: author, comment_id: nil, vote: 1), score: story.reload.score}
+      end
+      return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(state)]]
+    end
+    fail_feed_refresh = begin
+      File.mtime(feed_failure_path) > Time.now - 180
+    rescue Errno::ENOENT
+      false
+    end
+    if fail_feed_refresh && env["REQUEST_METHOD"] == "GET" &&
+        ["/", "/newest"].include?(env["PATH_INFO"]) &&
+        env["HTTP_USER_AGENT"].to_s.include?("+https://zac.gorak.us/ios")
+      return [503, {"content-type" => "text/plain", "cache-control" => "no-store"}, ["Local feed refresh failure fixture"]]
+    end
+
+    # Hold native saved/hidden fields stale, or fail native reads outright.
+    # Real WebKit actions continue normally, isolating confirmation reconciliation.
+    snapshot_path = Rails.root.join("tmp/claw-story-action-snapshot")
+    snapshot_failure_path = Rails.root.join("tmp/claw-story-action-snapshot-failed")
+    if env["PATH_INFO"] == "/_claw_test/story_action_snapshot"
+      if env["REQUEST_METHOD"] == "GET"
+        failed = File.exist?(snapshot_failure_path)
+        return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(failed: failed)]]
+      end
+      return [405, {}, []] unless env["REQUEST_METHOD"] == "POST"
+      File.delete(snapshot_failure_path) if File.exist?(snapshot_failure_path)
+      params = Rack::Request.new(env).params
+      if params["held"] == "true"
+        snapshot = Rails.application.executor.wrap do
+          story = Story.find_by!(short_id: params["story_id"])
+          user = User.find_by!(username: "test")
+          {short_id: story.short_id, saved: SavedStory.exists?(story: story, user: user),
+           hidden: HiddenStory.exists?(story: story, user: user), fail_requests: params["fail_requests"] == "true"}
+        end
+        File.write("#{snapshot_path}.tmp", JSON.generate(snapshot))
+        File.rename("#{snapshot_path}.tmp", snapshot_path)
+      else
+        File.delete(snapshot_path) if File.exist?(snapshot_path)
+      end
+      return [204, {"cache-control" => "no-store"}, []]
+    end
+    if env["REQUEST_METHOD"] == "GET" &&
+        env["HTTP_USER_AGENT"].to_s.include?("+https://zac.gorak.us/ios")
+      snapshot = begin
+        JSON.parse(File.read(snapshot_path)) if File.mtime(snapshot_path) > Time.now - 180
+      rescue Errno::ENOENT
+        nil
+      end
+      if snapshot && env["PATH_INFO"].start_with?("/s/#{snapshot.fetch("short_id")}")
+        if snapshot["fail_requests"]
+          File.write(snapshot_failure_path, snapshot.fetch("short_id"))
+          return [503, {"content-type" => "text/plain", "cache-control" => "no-store"}, ["Local story refresh failure fixture"]]
+        end
+        status, headers, body = @app.call(env)
+        return [status, headers, body] unless status == 200 && headers["content-type"].to_s.include?("text/html")
+        html = +""
+        body.each { |chunk| html << chunk }
+        body.close if body.respond_to?(:close)
+        document = Nokogiri::HTML.parse(html)
+        story = document.at_css("#story_#{snapshot.fetch("short_id")}")
+        if story
+          classes = story["class"].to_s.split - ["saved", "hidden"]
+          ["saved", "hidden"].each { |field| classes << field if snapshot.fetch(field) }
+          story["class"] = classes.join(" ")
+        end
+        headers.delete("content-length")
+        headers["cache-control"] = "no-store"
+        return [status, headers, [document.to_html]]
+      end
+    end
+
     # Local-only story routes exercise the actual app's error, report, and refresh UI.
     case env["PATH_INFO"]
     when "/_claw_test/link_read_timestamp"
@@ -49,6 +179,17 @@ class ClawRateLimitFixture
       limit: 4
     }
     Rack::Attack.throttled_responder.call(Rack::Request.new(env))
+  end
+
+  private
+
+  def set_story_vote(story, user, upvoted)
+    if Vote.respond_to?(:on)
+      Vote.on(vote: upvoted ? 1 : 0, story: story, user: user)
+    else
+      Vote.vote_thusly_on_story_or_comment_for_user_because(
+        upvoted ? 1 : 0, story.id, nil, user.id, nil)
+    end
   end
 end
 

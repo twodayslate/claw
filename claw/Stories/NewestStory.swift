@@ -12,18 +12,27 @@ struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
     var short_id_url: String
     var created_at: String
     var title: String
-    @NullableStoryURL var url: String
+    @EmptyIfNull var url: String
     var score: Int
     var score_is_hidden: Bool? = nil
     var score_is_unavailable: Bool? = nil
     var flags: Int
     var comment_count: Int
     var comment_count_is_unavailable: Bool? = nil
-    var description: String
+    @EmptyIfNull var description: String
     var comments_url: String
     var submitter_user: String
     var user_is_author: Bool
     var tags: [String]
+    var user_upvoted: Bool? = nil
+    var user_saved: Bool? = nil
+    var user_hidden: Bool? = nil
+    var swipeStateRequestStartedAt: Date? = nil
+
+    var swipeState: StorySwipeState {
+        StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden,
+                        requestStartedAt: swipeStateRequestStartedAt)
+    }
     
     static var placeholder: NewestStory {
         return NewestStory(
@@ -44,15 +53,10 @@ struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
     }
 }
 
-extension NewestStory: Equatable {
-    static func == (lhs: NewestStory, rhs: NewestStory) -> Bool {
-        return lhs.id == rhs.id
-    }
-}
-
-// Lobsters sends null for text posts. Keep the empty string used by HTML feeds and the widget cache.
+// Lobsters sends null for text-post URLs and link posts without descriptions.
+// Keep the empty strings used by HTML feeds and the widget cache.
 @propertyWrapper
-struct NullableStoryURL: Codable, Hashable {
+struct EmptyIfNull: Codable, Hashable {
     var wrappedValue: String
 
     init(wrappedValue: String) {

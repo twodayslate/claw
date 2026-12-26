@@ -94,6 +94,7 @@ struct TagStoryView: View {
                     }
                 }
             }
+            .clawSwipeActionsContainer()
             .refreshable {
                 await Task {
                     do {

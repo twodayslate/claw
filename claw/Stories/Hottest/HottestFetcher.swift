@@ -29,6 +29,7 @@ class HottestFetcher: GenericArrayFetcher<NewestStory> {
                 isLoading = false
             }
         }
+        let requestStartedAt = Date()
         let decodedLists: ParsedStoryList
         do {
             let url = APIConfiguration.shared.hottestWebpageURL(page: 1)
@@ -48,7 +49,7 @@ class HottestFetcher: GenericArrayFetcher<NewestStory> {
             return
         }
         
-        replaceStoryPage(decodedLists)
+        replaceStoryPage(decodedLists.recordingRequestStarted(at: requestStartedAt))
     }
 
     override func more(_ story: NewestStory? = nil) async throws {
@@ -64,6 +65,7 @@ class HottestFetcher: GenericArrayFetcher<NewestStory> {
             }
         }
 
+        let requestStartedAt = Date()
         let decodedLists: ParsedStoryList
         do {
             let loadedPage = try await pageLoader.load(url)
@@ -82,7 +84,7 @@ class HottestFetcher: GenericArrayFetcher<NewestStory> {
             return
         }
 
-        appendStoryPage(decodedLists)
+        appendStoryPage(decodedLists.recordingRequestStarted(at: requestStartedAt))
 
     }
 }

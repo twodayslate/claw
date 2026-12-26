@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C11000000000000000000001 /* StoreKitTestEnvironment.m in Sources */ = {isa = PBXBuildFile; fileRef = C11000000000000000000002 /* StoreKitTestEnvironment.m */; };
 		D96900000000000000000001 /* Fixtures in Resources */ = {isa = PBXBuildFile; fileRef = D96900000000000000000002 /* Fixtures */; };
 		F60000022E50000100C0DE01 /* WebpageFetcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F60000012E50000100C0DE01 /* WebpageFetcherTests.swift */; };
 		F60000102E50000100C0DE01 /* LobstersCredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F60000112E50000100C0DE01 /* LobstersCredentialStore.swift */; };
@@ -79,6 +80,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		C11000000000000000000002 /* StoreKitTestEnvironment.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = StoreKitTestEnvironment.m; sourceTree = "<group>"; };
 		D96900000000000000000002 /* Fixtures */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Fixtures; sourceTree = "<group>"; };
 		F60000012E50000100C0DE01 /* WebpageFetcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebpageFetcherTests.swift; sourceTree = "<group>"; };
 		F60000112E50000100C0DE01 /* LobstersCredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LobstersCredentialStore.swift; path = ../claw/LobstersCredentialStore.swift; sourceTree = "<group>"; };
@@ -244,6 +246,7 @@
 			isa = PBXGroup;
 			children = (
 				F669C946250C5DDE00B1FF42 /* clawTests.swift */,
+				C11000000000000000000002 /* StoreKitTestEnvironment.m */,
 				D96900000000000000000002 /* Fixtures */,
 				F60000012E50000100C0DE01 /* WebpageFetcherTests.swift */,
 				F669C948250C5DDE00B1FF42 /* Info.plist */,
@@ -501,6 +504,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				F669C947250C5DDE00B1FF42 /* clawTests.swift in Sources */,
+				C11000000000000000000001 /* StoreKitTestEnvironment.m in Sources */,
 				F60000022E50000100C0DE01 /* WebpageFetcherTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

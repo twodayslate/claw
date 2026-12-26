@@ -39,6 +39,1218 @@ class clawUITests: XCTestCase {
         return app
     }
 
+    func testGestureSettingsAvailability() throws {
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        selectTab("Settings", in: app)
+        let gestures = app.buttons["gesture-settings"]
+        if #available(iOS 27.0, *) {
+            XCTAssertTrue(gestures.waitForExistence(timeout: 10))
+        } else {
+            XCTAssertFalse(gestures.exists)
+        }
+    }
+
+    func testGestureSettingsPersistAndReset() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        selectTab("Settings", in: app)
+        let gestures = app.buttons["gesture-settings"]
+        XCTAssertTrue(gestures.waitForExistence(timeout: 10))
+        gestures.tap()
+        let short = app.buttons["stories-right-short"]
+        XCTAssertTrue(short.waitForExistence(timeout: 5))
+        short.tap()
+        app.buttons["Share Story URL"].tap()
+        app.terminate()
+        app.launch()
+        selectTab("Settings", in: app)
+        app.buttons["gesture-settings"].tap()
+        XCTAssertTrue(app.buttons["stories-right-short"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stories-right-short"].staticTexts["Share Story URL"].exists)
+        let reset = app.buttons["Reset Gestures to Defaults"]
+        for _ in 0..<4 where !reset.isHittable { app.swipeUp() }
+        reset.tap()
+        for _ in 0..<4 where !app.buttons["stories-right-short"].isHittable { app.swipeDown() }
+        XCTAssertTrue(app.buttons["stories-right-short"].staticTexts["Vote / Unvote"].exists)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Gesture settings"
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    func testGestureSettingsScopeAndLivePreview() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        selectTab("Settings", in: app)
+        app.buttons["gesture-settings"].tap()
+        let reset = app.buttons["Reset Gestures to Defaults"]
+        for _ in 0..<4 where !reset.isHittable { app.swipeUp() }
+        reset.tap()
+        let scope = app.segmentedControls["gesture-scope"]
+        for _ in 0..<4 where !scope.isHittable { app.swipeDown() }
+        XCTAssertTrue(scope.buttons["Stories"].isSelected)
+        XCTAssertFalse(app.buttons["comments-right-short"].exists)
+
+        // A preference change must update the currently visible sample.
+        app.buttons["stories-right-short"].tap()
+        app.buttons["Save / Unsave"].tap()
+        let story = app.descendants(matching: .any)["gesture-preview-story"].firstMatch
+        swipeGesturePreview(story, from: 0.12, to: 0.62, in: app)
+        XCTAssertTrue(app.buttons["swipe-save"].waitForExistence(timeout: 5))
+        app.buttons["swipe-save"].tap()
+        XCTAssertEqual(story.label, "A story worth sharing")
+
+        app.buttons["stories-right-long"].tap()
+        app.buttons["Hide / Unhide"].tap()
+        let storyFrame = story.frame
+        swipeGesturePreview(story, from: 0.12, to: 0.95, in: app)
+        XCTAssertEqual(story.frame, storyFrame)
+        captureGesture("Stories gesture settings and live preview", in: app)
+
+        scope.buttons["Comments"].tap()
+        XCTAssertTrue(app.buttons["comments-right-short"].exists)
+        XCTAssertFalse(app.buttons["stories-right-short"].exists)
+        app.buttons["comments-right-short"].tap()
+        app.buttons["Expand / Collapse"].tap()
+        let comment = app.staticTexts["gesture-preview-comment"]
+        let body = app.staticTexts["gesture-preview-comment-body"]
+        let bodyFrame = body.frame
+        swipeGesturePreview(comment, from: 0.12, to: 0.62, in: app)
+        app.buttons["swipe-collapse"].tap()
+        XCTAssertTrue(body.exists, "Preview actions must not collapse the comment")
+        XCTAssertEqual(body.frame, bodyFrame, "Preview actions must keep the row stable")
+        swipeGesturePreview(comment, from: 0.12, to: 0.62, in: app)
+        XCTAssertEqual(app.buttons["swipe-collapse"].label, "Collapse")
+        app.buttons["swipe-collapse"].tap()
+        XCTAssertTrue(body.exists)
+
+        app.buttons["comments-right-long"].tap()
+        app.buttons["Share Comment"].tap()
+        swipeGesturePreview(comment, from: 0.12, to: 0.95, in: app)
+        XCTAssertTrue(app.navigationBars["Gestures"].exists)
+        XCTAssertFalse(app.buttons["Copy"].exists, "Preview actions must not open sharing")
+        XCTAssertEqual(body.frame, bodyFrame)
+
+        swipeGesturePreview(comment, from: 0.88, to: 0.38, in: app)
+        app.buttons["swipe-reply"].tap()
+        XCTAssertTrue(app.navigationBars["Gestures"].exists)
+        XCTAssertFalse(app.sheets.firstMatch.exists, "Preview actions must not start a reply")
+        XCTAssertEqual(body.frame, bodyFrame)
+        captureGesture("Comments gesture settings and live preview", in: app)
+
+        scope.buttons["Stories"].tap()
+        XCTAssertTrue(app.buttons["stories-right-short"].staticTexts["Save / Unsave"].exists)
+        XCTAssertTrue(app.buttons["stories-right-long"].staticTexts["Hide / Unhide"].exists)
+        reset.tap()
+    }
+
+    func testSettingsPreviewsReflectLayoutAndCommentColors() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gesture preview requires iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        selectTab("Hottest", in: app)
+        // The skeleton rows all use NewestStory.placeholder's short ID.
+        let loadedStory = app.staticTexts.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'story-row-' AND identifier != 'story-row-bmqi6l'")).firstMatch
+        XCTAssertTrue(loadedStory.waitForExistence(timeout: 15))
+        var seenRows = Set<String>()
+        let loadedRows = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'story-row-'"))
+            .allElementsBoundByIndex.map(\.identifier).filter { seenRows.insert($0).inserted }.prefix(2)
+        XCTAssertEqual(loadedRows.count, 2, "The local feed must contain at least two stories")
+        selectTab("Settings", in: app)
+        let layout = app.segmentedControls["story-layout"]
+        XCTAssertTrue(layout.waitForExistence(timeout: 10))
+        layout.buttons["Default"].tap()
+        for row in loadedRows {
+            let identifier = row.replacingOccurrences(of: "story-row-", with: "layout-preview-")
+            let preview = app.descendants(matching: .any)[identifier].firstMatch
+            XCTAssertTrue(preview.exists, "Layout should use the loaded story \(row)")
+            let viewport = app.scrollViews.containing(.any, identifier: identifier).firstMatch
+            XCTAssertTrue(preview.frame.intersects(viewport.frame), "Multiple story rows should be visible")
+        }
+        captureGesture("Layout settings preview — default", in: app)
+
+        app.buttons["gesture-settings"].tap()
+        let story = app.descendants(matching: .any)["gesture-preview-story"].firstMatch
+        XCTAssertTrue(story.waitForExistence(timeout: 5))
+        let defaultHeight = story.frame.height
+        app.navigationBars["Gestures"].buttons.firstMatch.tap()
+        layout.buttons["Compact"].tap()
+        captureGesture("Layout settings preview — compact", in: app)
+        app.buttons["gesture-settings"].tap()
+        XCTAssertLessThan(story.frame.height, defaultHeight,
+            "The gesture sample should reflect the selected story layout")
+        captureGesture("Gesture settings preview — compact story", in: app)
+        app.navigationBars["Gestures"].buttons.firstMatch.tap()
+        layout.buttons["Default"].tap()
+
+        app.buttons["comment-color-settings"].tap()
+        app.buttons["comment-color-3"].tap() // Blue
+        let comment = app.descendants(matching: .any)["comment-color-preview"].firstMatch
+        for _ in 0..<4 where !comment.isHittable { app.swipeDown() }
+        captureGesture("Comment Colors preview — blue", in: app)
+        XCTAssertTrue(comment.exists, app.debugDescription)
+        XCTAssertEqual(comment.value as? String, "Blue")
+        let commentFrame = comment.frame
+        comment.tap()
+        XCTAssertEqual(comment.frame, commentFrame, "Tapping a settings sample must keep it stable")
+        XCTAssertEqual(comment.value as? String, "Blue")
+        app.navigationBars["Comment Colors"].buttons.firstMatch.tap()
+        app.buttons["gesture-settings"].tap()
+        app.segmentedControls["gesture-scope"].buttons["Comments"].tap()
+        XCTAssertTrue(app.staticTexts["gesture-preview-comment-body"].exists)
+        captureGesture("Gesture settings preview — blue comment guides", in: app)
+
+        app.navigationBars["Gestures"].buttons.firstMatch.tap()
+        app.buttons["comment-color-settings"].tap()
+        app.buttons["comment-color-0"].tap() // Restore Default.
+    }
+
+    private func swipeGesturePreview(_ preview: XCUIElement, from start: CGFloat, to end: CGFloat,
+                                     in app: XCUIApplication) {
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let y = preview.frame.midY
+        origin.withOffset(CGVector(dx: app.frame.width * start, dy: y)).press(forDuration: 0.1,
+            thenDragTo: origin.withOffset(CGVector(dx: app.frame.width * end, dy: y)))
+    }
+
+    func testSignedOutAccountSwipesShowSignInAlert() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "vote",
+            "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide",
+            "-swipe.comments.right.short", "vote", "-swipe.comments.right.long", "none",
+            "-swipe.comments.left.short", "reply", "-swipe.comments.left.long", "reply"
+        ]
+        app.launch()
+        selectTab("Settings", in: app)
+        let signIn = app.buttons["Sign In to Lobsters"]
+        let signOut = app.buttons["Sign Out"]
+        for _ in 0..<6 where !signIn.exists && !signOut.exists { app.collectionViews.firstMatch.swipeUp() }
+        if signOut.exists { signOut.tap() }
+        XCTAssertTrue(signIn.waitForExistence(timeout: 60))
+
+        func expectSignInAlert(_ capture: String? = nil) {
+            let alert = app.alerts["Sign In Required"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            XCTAssertTrue(alert.staticTexts["Sign in to your Lobsters account in Settings to use this gesture."].exists)
+            if let capture { captureGesture(capture, in: app) }
+            alert.buttons["OK"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(app.navigationBars["Reply to ~System"].exists)
+        }
+        let storyID = try localStoryID()
+        selectTab("Newest", in: app)
+        let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+        let fixture = app.staticTexts.matching(NSPredicate(format:
+            "identifier BEGINSWITH 'story-row-' AND label == %@", "Claw Parser Compatibility Fixture")).firstMatch
+        scrollToStory(fixture, in: app)
+        let commentStoryID = String(fixture.identifier.dropFirst("story-row-".count))
+        scrollToStory(row, in: app)
+        swipeGesturePreview(row, from: 0.1, to: 0.45, in: app)
+        let vote = app.buttons["swipe-vote"]
+        XCTAssertTrue(vote.waitForExistence(timeout: 5))
+        XCTAssertTrue(vote.isEnabled)
+        vote.tap()
+        expectSignInAlert("After sign-in prompt — story list")
+        for action in ["save", "hide"] {
+            swipeGesturePreview(row, from: 0.95, to: 0.55, in: app)
+            let button = app.buttons["swipe-\(action)"]
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+            expectSignInAlert()
+        }
+        swipeGesturePreview(row, from: 0.95, to: 0.05, in: app)
+        expectSignInAlert()
+        XCTAssertTrue(row.exists, "A signed-out hide gesture must keep the story")
+        try openLocalStory(storyID, in: app)
+        let header = app.descendants(matching: .any)["story-title-\(storyID)"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 20))
+        swipeGesturePreview(header, from: 0.1, to: 0.45, in: app)
+        XCTAssertTrue(vote.waitForExistence(timeout: 5))
+        vote.tap()
+        expectSignInAlert("After sign-in prompt — story header")
+        swipeGesturePreview(header, from: 0.1, to: 0.95, in: app)
+        expectSignInAlert()
+        app.staticTexts["No comments"].tap()
+        app.buttons["Close"].tap()
+        try openLocalStory(commentStoryID, in: app)
+        let body = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Parser parent")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 20))
+        let comment = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'toggle-comment-'")).firstMatch
+        swipeComment(comment, from: 0.1, to: 0.45, in: app)
+        XCTAssertTrue(vote.waitForExistence(timeout: 5))
+        vote.tap()
+        expectSignInAlert("After sign-in prompt — comments")
+        swipeComment(comment, from: 0.95, to: 0.55, in: app)
+        let reply = app.buttons["swipe-reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        reply.tap()
+        expectSignInAlert()
+        swipeComment(comment, from: 0.95, to: 0.05, in: app)
+        expectSignInAlert()
+        XCTAssertTrue(body.exists, "Account gestures must keep the signed-out comment unchanged")
+    }
+
+    func testProfileStorySwipeVoteReconcilesDetailChanges() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let base = try localBaseURL()
+        let storyID = try localStoryID()
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        try openLocalStory(storyID, in: app)
+        let headerVotes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+        func visibleHeaderVote() -> XCUIElement? {
+            headerVotes.allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled }
+        }
+        func waitForHeader(upvoted: Bool? = nil) -> XCUIElement {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let vote = visibleHeaderVote() else { return false }
+                return upvoted == nil || vote.label == (upvoted == true ? "Remove upvote" : "Upvote")
+            }, object: app)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 60), .completed)
+            return visibleHeaderVote() ?? headerVotes.firstMatch
+        }
+        var headerVote: XCUIElement { visibleHeaderVote() ?? headerVotes.firstMatch }
+        _ = waitForHeader()
+        let initialUpvoted = headerVote.label == "Remove upvote"
+        let initialScore = try XCTUnwrap(Int(headerVote.staticTexts.firstMatch.label))
+        app.buttons["Close"].tap()
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 20))
+        // Profile metadata inserts content above the stories when its request completes.
+        XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
+        let title = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+        for _ in 0..<12 where !title.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(title.isHittable)
+        title.tap()
+        waitForHeader(upvoted: initialUpvoted).tap()
+        _ = waitForHeader(upvoted: !initialUpvoted)
+        let back = app.navigationBars.buttons["System"]
+        if back.exists { back.tap() } else { app.buttons["BackButton"].tap() }
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        let score = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+$")).firstMatch
+        let profileScoreAfterDetailVote = try XCTUnwrap(Int(score.label))
+        swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
+        let swipe = app.buttons["swipe-vote"]
+        XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        swipe.tap()
+        swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
+        XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "label == %@ AND enabled == true", initialUpvoted ? "Unvote" : "Upvote"), object: swipe)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+        let profileScore = try XCTUnwrap(Int(score.label))
+        captureGesture("Profile score after detail and swipe votes", in: app)
+        try openLocalStory(storyID, in: app)
+        _ = waitForHeader(upvoted: initialUpvoted)
+        let serverScore = try XCTUnwrap(Int(headerVote.staticTexts.firstMatch.label))
+        XCTAssertEqual(serverScore, initialScore, "The two actions should restore the original server vote")
+        XCTAssertEqual(profileScoreAfterDetailVote, initialScore + (initialUpvoted ? -1 : 1),
+                       "Returning from detail must show its confirmed vote in the loaded profile")
+        XCTAssertEqual(profileScore, serverScore, "Profile score must match the confirmed story score")
+    }
+
+    func testProfileStorySwipeVoteUsesFreshScoreAfterAnotherAccountVotes() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let original = try feedSwipeVoteFixture(blocked: false)
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.feedSwipeVoteFixture(blocked: false, upvoted: original.upvoted,
+                                             authorUpvoted: original.authorUpvoted)
+        }
+        let baseline = try feedSwipeVoteFixture(upvoted: false, authorUpvoted: true)
+        let base = try localBaseURL()
+        let storyID = try localStoryID()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
+        var title: XCUIElement {
+            let matches = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+                .matching(NSPredicate(format: "label == %@", voteFixtureTitle))
+            return matches.allElementsBoundByIndex.first { $0.isHittable } ?? matches.firstMatch
+        }
+        var score: XCUIElement {
+            let matches = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+                .matching(NSPredicate(format: "label MATCHES %@", "^-?[0-9]+$"))
+            return matches.allElementsBoundByIndex.first { $0.isHittable } ?? matches.firstMatch
+        }
+        for _ in 0..<12 where !title.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(title.isHittable)
+        title.tap()
+        let header = app.buttons.matching(identifier: "story-vote-\(storyID)").firstMatch
+        let headerReady = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "label == 'Upvote' AND enabled == true"), object: header)
+        XCTAssertEqual(XCTWaiter.wait(for: [headerReady], timeout: 30), .completed)
+        header.tap()
+        let voted = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "label == 'Remove upvote' AND enabled == true"), object: header)
+        XCTAssertEqual(XCTWaiter.wait(for: [voted], timeout: 30), .completed)
+        let back = app.navigationBars.buttons["System"]
+        if back.exists { back.tap() } else { app.buttons["BackButton"].tap() }
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(Int(score.label), baseline.score + 1)
+
+        // Change another account's vote, then push a fresh profile through the
+        // author link. An external deep link would also refresh retained WebKit.
+        let external = try feedSwipeVoteFixture(authorUpvoted: false)
+        let authors = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "via System "))
+        try XCTUnwrap(authors.allElementsBoundByIndex.first { $0.isHittable }).tap()
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["user-profile-name"].firstMatch.waitForExistence(timeout: 30))
+        for _ in 0..<24 where !title.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "label == %@", String(external.score)), object: score)
+        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 30), .completed)
+
+        swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
+        let swipe = app.buttons["swipe-vote"]
+        XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        swipe.tap()
+        swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
+        XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        let finished = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "label == 'Upvote' AND enabled == true"), object: swipe)
+        XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 30), .completed)
+        let server = try feedSwipeVoteFixture()
+        captureGesture("Profile score after another account votes — server score \(server.score)", in: app)
+        XCTAssertFalse(server.upvoted)
+        XCTAssertEqual(Int(score.label), server.score,
+                       "A fresh profile must not receive an older retained webpage's score")
+    }
+
+    func testProfileStorySwipeVoteUpdatesScoreAndSurvivesActivityChanges() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let base = try localBaseURL()
+        let storyID = try localStoryID()
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        try openLocalStory(storyID, in: app)
+        let headerVote = app.buttons["story-vote-\(storyID)"]
+        XCTAssertTrue(headerVote.waitForExistence(timeout: 20))
+        let initialUpvoted = headerVote.label == "Remove upvote"
+        let initialScore = try XCTUnwrap(Int(headerVote.staticTexts.firstMatch.label))
+        app.buttons["Close"].tap()
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 20))
+        // Profile metadata inserts content above the stories when its request completes.
+        XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
+        let title = app.descendants(matching: .any).matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+        let profileScroll = app.scrollViews["user-profile-scroll"]
+        let row = app.descendants(matching: .any).matching(identifier: "story-row-\(storyID)")
+        let swipe = app.buttons["swipe-vote"]
+        func revealVote() {
+            // Changing activity recreates the lazy rows and can restore a different
+            // scroll offset. Resolve the current accessibility element before dragging.
+            scrollToStory(title, in: app, scrollView: profileScroll)
+            // A short title can make a text-relative drag too short to reveal the row action.
+            swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
+            XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+            XCTAssertTrue(swipe.isHittable)
+        }
+        func assertVote(upvoted: Bool, score: Int) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+                format: "label == %@ AND enabled == true", upvoted ? "Unvote" : "Upvote"), object: swipe)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+            XCTAssertTrue(row.matching(NSPredicate(format: "label == %@", String(score)))
+                .firstMatch.waitForExistence(timeout: 20))
+            XCTAssertFalse(app.alerts["Error!"].exists)
+        }
+
+        revealVote()
+        swipe.tap()
+        revealVote()
+        let changedScore = initialScore + (initialUpvoted ? -1 : 1)
+        assertVote(upvoted: !initialUpvoted, score: changedScore)
+        captureGesture(initialUpvoted ? "Profile swipe vote — unvoted" : "Profile swipe vote — upvoted", in: app)
+
+        // Recreate the rows to verify the profile model owns the confirmed state.
+        let activity = app.segmentedControls["user-activity-picker"]
+        activity.buttons["Comments"].tap()
+        XCTAssertTrue(activity.buttons["Comments"].isSelected)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        activity.buttons["Stories"].tap()
+        XCTAssertTrue(activity.buttons["Stories"].isSelected)
+        revealVote()
+        assertVote(upvoted: !initialUpvoted, score: changedScore)
+        swipe.tap()
+        revealVote()
+        assertVote(upvoted: initialUpvoted, score: initialScore)
+        captureGesture(initialUpvoted ? "Profile swipe vote — upvoted" : "Profile swipe vote — unvoted", in: app)
+    }
+
+    func testStorySwipeVoteStaysInSyncWithHeader() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        // Keep both feeds loaded, as in the regression where their background
+        // refresh delayed the story reload after an otherwise completed swipe.
+        for tab in ["Hottest", "Newest"] {
+            selectTab(tab, in: app)
+            let loadedStory = app.staticTexts.matching(NSPredicate(
+                format: "identifier BEGINSWITH 'story-row-' AND identifier != 'story-row-bmqi6l'")).firstMatch
+            XCTAssertTrue(loadedStory.waitForExistence(timeout: 15))
+        }
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let vote = app.buttons["story-vote-\(storyID)"]
+        XCTAssertTrue(vote.waitForExistence(timeout: 20))
+        let initialUpvoted = vote.label == "Remove upvote"
+        let initialScore = try XCTUnwrap(Int(vote.staticTexts.firstMatch.label))
+        let changedScore = initialScore + (initialUpvoted ? -1 : 1)
+        let header = app.descendants(matching: .any)["story-title-\(storyID)"].firstMatch
+        let swipe = app.buttons["swipe-vote"]
+
+        func revealVote() {
+            header.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1,
+                thenDragTo: header.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)))
+            XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+        }
+        func assertHeader(upvoted: Bool, score: Int) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+                format: "label == %@ AND enabled == true", upvoted ? "Remove upvote" : "Upvote"), object: vote)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+            XCTAssertTrue(vote.staticTexts[String(score)].exists)
+            XCTAssertFalse(app.alerts["Error!"].exists)
+        }
+        func assertSwipe(upvoted: Bool) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+                format: "label == %@ AND enabled == true", upvoted ? "Unvote" : "Upvote"), object: swipe)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+            // Native swipe presentation disables the underlying header controls.
+            XCTAssertEqual(vote.label, upvoted ? "Remove upvote" : "Upvote")
+        }
+
+        revealVote()
+        swipe.tap()
+        revealVote()
+        assertSwipe(upvoted: !initialUpvoted)
+        captureGesture(initialUpvoted ? "Swipe vote — unvoted" : "Swipe vote — upvoted", in: app)
+
+        // The ordinary button must undo the swipe, rather than resubmit the
+        // same vote using its old model state.
+        app.staticTexts["No comments"].tap()
+        assertHeader(upvoted: !initialUpvoted, score: changedScore)
+        vote.tap()
+        assertHeader(upvoted: initialUpvoted, score: initialScore)
+        vote.tap()
+        assertHeader(upvoted: !initialUpvoted, score: changedScore)
+
+        // Exercise the reverse transition and restore the original vote.
+        revealVote()
+        swipe.tap()
+        revealVote()
+        assertSwipe(upvoted: initialUpvoted)
+        captureGesture(initialUpvoted ? "Swipe vote — upvoted" : "Swipe vote — unvoted", in: app)
+        app.staticTexts["No comments"].tap()
+        assertHeader(upvoted: initialUpvoted, score: initialScore)
+    }
+
+    @MainActor
+    func testFeedSwipeVoteMatchesDisplayedActionWhenRefreshFails() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let original = try feedSwipeVoteFixture(blocked: false)
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"]
+        addTeardownBlock {
+            _ = try self.feedSwipeVoteFixture(blocked: false, upvoted: original.upvoted)
+        }
+        let storyID = try localStoryID()
+        var outcomes = [(action: String, expected: FeedSwipeVoteState, actual: FeedSwipeVoteState)]()
+        for initiallyUpvoted in [false, true] {
+            app.terminate()
+            _ = try feedSwipeVoteFixture(blocked: false, upvoted: initiallyUpvoted)
+            app.launch()
+            // Let the initial feed task finish before opening Settings for login.
+            // Switching tabs during that task can present its cancellation alert.
+            if app.tabBars.buttons["Hottest"].isSelected {
+                let loadedStory = app.staticTexts.matching(NSPredicate(
+                    format: "identifier BEGINSWITH 'story-row-' AND identifier != 'story-row-bmqi6l'")).firstMatch
+                XCTAssertTrue(loadedStory.waitForExistence(timeout: 30))
+            }
+            signInToLocalLobstersIfNeeded(app)
+            selectTab("Hottest", in: app)
+            let row = app.descendants(matching: .any).matching(identifier: "story-row-\(storyID)")
+                .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+            scrollToStory(row, in: app)
+            let comments = app.buttons.matching(identifier: "story-row-\(storyID)")
+                .matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+ comments?$")).firstMatch
+            XCTAssertTrue(comments.waitForExistence(timeout: 5))
+            comments.tap()
+            let votes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+            func waitForHeader(upvoted: Bool) -> XCUIElement {
+                let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    votes.allElementsBoundByIndex.contains {
+                        $0.isHittable && $0.isEnabled && $0.label == (upvoted ? "Remove upvote" : "Upvote")
+                    }
+                }, object: app)
+                let result = XCTWaiter.wait(for: [ready], timeout: 40)
+                XCTAssertEqual(result, .completed)
+                return votes.allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled } ?? votes.firstMatch
+            }
+            let header = waitForHeader(upvoted: initiallyUpvoted)
+            _ = try feedSwipeVoteFixture(blocked: true)
+            header.tap()
+            _ = waitForHeader(upvoted: !initiallyUpvoted)
+            let beforeSwipe = try feedSwipeVoteFixture()
+            XCTAssertEqual(beforeSwipe.upvoted, !initiallyUpvoted)
+            app.navigationBars.buttons["Hottest"].firstMatch.tap()
+            // The status is above the lazy rows and may be offscreen when the
+            // shared vote fixture is near the bottom of the feed.
+            let refreshFailure = app.staticTexts["story-feed-load-failed"]
+            for _ in 0..<12 where !refreshFailure.exists { app.swipeDown() }
+            XCTAssertTrue(refreshFailure.waitForExistence(timeout: 20))
+            scrollToStory(row, in: app)
+            let swipe = app.buttons["swipe-vote"]
+            func revealVote() {
+                // Reopen if the presentation captured a disabled in-flight action.
+                for _ in 0..<10 {
+                    scrollToStory(row, in: app)
+                    swipeGesturePreview(row, from: 0.1, to: 0.6, in: app)
+                    if swipe.waitForExistence(timeout: 3), swipe.isHittable && swipe.isEnabled { return }
+                    if swipe.exists { app.navigationBars.firstMatch.tap() }
+                }
+                XCTAssertTrue(swipe.isEnabled)
+            }
+            revealVote()
+            let displayedAction = swipe.label
+            XCTAssertEqual(displayedAction, initiallyUpvoted ? "Unvote" : "Upvote")
+            captureGesture("Stale feed \(displayedAction) before acting", in: app)
+            swipe.tap()
+            revealVote()
+            let actual = try feedSwipeVoteFixture()
+            captureGesture("Feed after stale \(displayedAction) — server upvoted \(actual.upvoted), score \(actual.score)", in: app)
+            outcomes.append((displayedAction, beforeSwipe, actual))
+        }
+        // Restore before reporting mismatches, including both directions on a regression.
+        app.terminate()
+        _ = try feedSwipeVoteFixture(blocked: false, upvoted: original.upvoted)
+        continueAfterFailure = true
+        for outcome in outcomes {
+            XCTAssertEqual(outcome.actual.upvoted, outcome.expected.upvoted,
+                "\(outcome.action) must preserve the matching server vote")
+            XCTAssertEqual(outcome.actual.score, outcome.expected.score,
+                "An already-applied \(outcome.action) must not change the score")
+        }
+    }
+
+    private struct FeedSwipeVoteState: Decodable {
+        let upvoted: Bool
+        let authorUpvoted: Bool
+        let score: Int
+    }
+
+    private func feedSwipeVoteFixture(blocked: Bool? = nil, upvoted: Bool? = nil,
+                                     authorUpvoted: Bool? = nil) throws -> FeedSwipeVoteState {
+        var components = try XCTUnwrap(URLComponents(url: localBaseURL(), resolvingAgainstBaseURL: true))
+        components.path = "/_claw_test/feed_swipe_vote"
+        components.queryItems = [URLQueryItem(name: "story_id", value: try localStoryID())]
+        if let blocked { components.queryItems?.append(URLQueryItem(name: "blocked", value: String(blocked))) }
+        if let upvoted { components.queryItems?.append(URLQueryItem(name: "upvoted", value: String(upvoted))) }
+        if let authorUpvoted {
+            components.queryItems?.append(URLQueryItem(name: "author_upvoted", value: String(authorUpvoted)))
+        }
+        var request = URLRequest(url: try XCTUnwrap(components.url))
+        if blocked != nil || upvoted != nil || authorUpvoted != nil { request.httpMethod = "POST" }
+        let response = FeedSwipeVoteResponse()
+        let completed = expectation(description: "Configure or read the local feed swipe fixture")
+        URLSession.shared.dataTask(with: request) { data, urlResponse, error in
+            response.store(Result {
+                if let error { throw error }
+                guard (urlResponse as? HTTPURLResponse)?.statusCode == 200 else {
+                    throw URLError(.badServerResponse)
+                }
+                return try JSONDecoder().decode(FeedSwipeVoteState.self, from: data ?? Data())
+            })
+            completed.fulfill()
+        }.resume()
+        wait(for: [completed], timeout: 10)
+        return try response.value()
+    }
+
+    private final class FeedSwipeVoteResponse: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<FeedSwipeVoteState, Error>?
+
+        func store(_ result: Result<FeedSwipeVoteState, Error>) {
+            lock.lock()
+            defer { lock.unlock() }
+            self.result = result
+        }
+
+        func value() throws -> FeedSwipeVoteState {
+            lock.lock()
+            defer { lock.unlock() }
+            return try XCTUnwrap(result).get()
+        }
+    }
+
+    func testStorySwipeVoteAfterAnotherClientChangesVote() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let original = try feedSwipeVoteFixture(blocked: false)
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.feedSwipeVoteFixture(blocked: false, upvoted: original.upvoted)
+        }
+        _ = try feedSwipeVoteFixture(upvoted: false)
+        app.launchArguments += ["-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let votes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+        func waitForVote(upvoted: Bool) -> XCUIElement {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                votes.allElementsBoundByIndex.contains {
+                    $0.isHittable && $0.isEnabled && $0.label == (upvoted ? "Remove upvote" : "Upvote")
+                }
+            }, object: app)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+            return votes.allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled } ?? votes.firstMatch
+        }
+        // Retain an upvoted webpage, then remove the vote outside Claw.
+        waitForVote(upvoted: false).tap()
+        _ = waitForVote(upvoted: true)
+        _ = try feedSwipeVoteFixture(upvoted: false)
+        let scroll = app.scrollViews.containing(.any, identifier: "story-title-\(storyID)").firstMatch
+        XCTAssertTrue(scroll.exists)
+        scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).press(forDuration: 0.1,
+            thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        _ = waitForVote(upvoted: false)
+        let titles = app.descendants(matching: .any).matching(identifier: "story-title-\(storyID)")
+        var header: XCUIElement { titles.allElementsBoundByIndex.first { $0.isHittable } ?? titles.firstMatch }
+        let swipe = app.buttons["swipe-vote"]
+        func revealVote(label: String? = nil) {
+            for _ in 0..<12 {
+                swipeGesturePreview(header, from: 0.1, to: 0.6, in: app)
+                // The native refresh can replace the row during the first swipe.
+                if !swipe.waitForExistence(timeout: 2) { continue }
+                if swipe.isEnabled && (label == nil || swipe.label == label) { return }
+                app.staticTexts["No comments"].tap()
+            }
+            XCTFail("The refreshed vote action did not become available")
+        }
+        revealVote(label: "Upvote")
+        swipe.tap()
+        revealVote()
+        let persisted = try feedSwipeVoteFixture()
+        app.buttons["Close"].tap()
+        try openLocalStory(storyID, in: app)
+        _ = waitForVote(upvoted: persisted.upvoted)
+        revealVote(label: persisted.upvoted ? "Unvote" : "Upvote")
+        captureGesture("Reopened story after Upvote — server upvoted \(persisted.upvoted)", in: app)
+        XCTAssertTrue(persisted.upvoted, "Upvote must persist after another client removes the vote")
+        XCTAssertEqual(swipe.label, "Unvote")
+    }
+
+    func testStorySaveAndUnhideAfterAnotherClientChangesState() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let original = try storyActionState()
+        let originalVote = try feedSwipeVoteFixture(blocked: false)
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden)
+            _ = try self.feedSwipeVoteFixture(blocked: false, upvoted: originalVote.upvoted)
+        }
+        _ = try storyActionState(saved: true, hidden: false)
+        app.launchArguments += ["-tabBarMinimizePreference", "never",
+            "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let votes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+        func waitForVote(upvoted: Bool) -> XCUIElement {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                votes.allElementsBoundByIndex.contains {
+                    $0.isHittable && $0.isEnabled && $0.label == (upvoted ? "Remove upvote" : "Upvote")
+                }
+            }, object: app)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+            return votes.allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled } ?? votes.firstMatch
+        }
+        // Prime retained WebKit without creating native save/hide confirmations.
+        waitForVote(upvoted: originalVote.upvoted).tap()
+        _ = waitForVote(upvoted: !originalVote.upvoted)
+        _ = try storyActionState(saved: false, hidden: true)
+        let scroll = app.scrollViews.containing(.any, identifier: "story-title-\(storyID)").firstMatch
+        XCTAssertTrue(scroll.exists)
+        scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).press(
+            forDuration: 0.1,
+            thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        let titles = app.descendants(matching: .any).matching(identifier: "story-title-\(storyID)")
+        var header: XCUIElement {
+            titles.allElementsBoundByIndex.first { $0.isHittable } ?? titles.firstMatch
+        }
+        let save = app.buttons["swipe-save"]
+        let hide = app.buttons["swipe-hide"]
+        func reveal(saveLabel: String? = nil, hideLabel: String? = nil) {
+            // Reopen a presentation created before its native model refresh completed.
+            for _ in 0..<12 {
+                swipeGesturePreview(header, from: 0.95, to: 0.4, in: app)
+                XCTAssertTrue(save.waitForExistence(timeout: 5))
+                if save.isEnabled && hide.isEnabled &&
+                    (saveLabel == nil || save.label == saveLabel) &&
+                    (hideLabel == nil || hide.label == hideLabel) { return }
+                app.staticTexts["No comments"].tap()
+            }
+            XCTFail("The refreshed story actions did not become available")
+        }
+        reveal(saveLabel: "Save", hideLabel: "Unhide")
+        save.tap()
+        reveal(saveLabel: "Unsave")
+        hide.tap()
+        reveal(hideLabel: "Hide")
+        let persisted = try storyActionState()
+        app.buttons["Close"].tap()
+        try openLocalStory(storyID, in: app)
+        _ = waitForVote(upvoted: !originalVote.upvoted)
+        reveal()
+        captureGesture("Reopened story — server saved \(persisted.saved), hidden \(persisted.hidden)", in: app)
+        XCTAssertTrue(persisted.saved, "Save must persist after another client unsaves the story")
+        XCTAssertFalse(persisted.hidden, "Unhide must persist after another client hides the story")
+        XCTAssertEqual(save.label, "Unsave")
+        XCTAssertEqual(hide.label, "Hide")
+    }
+
+    private struct StoryActionState: Decodable {
+        let saved: Bool
+        let hidden: Bool
+    }
+
+    private final class StoryActionStateResponse: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<StoryActionState, Error>?
+        func store(_ result: Result<StoryActionState, Error>) {
+            lock.lock()
+            defer { lock.unlock() }
+            self.result = result
+        }
+        func value() throws -> StoryActionState {
+            lock.lock()
+            defer { lock.unlock() }
+            return try XCTUnwrap(result).get()
+        }
+    }
+
+    private func storyActionState(saved: Bool? = nil, hidden: Bool? = nil) throws -> StoryActionState {
+        var url = try XCTUnwrap(URLComponents(url: localBaseURL(), resolvingAgainstBaseURL: true))
+        url.path = "/_claw_test/story_action_state"
+        url.queryItems = [URLQueryItem(name: "story_id", value: try localStoryID())]
+        if let saved { url.queryItems?.append(URLQueryItem(name: "saved", value: String(saved))) }
+        if let hidden { url.queryItems?.append(URLQueryItem(name: "hidden", value: String(hidden))) }
+        var request = URLRequest(url: try XCTUnwrap(url.url))
+        if saved != nil || hidden != nil { request.httpMethod = "POST" }
+        let response = StoryActionStateResponse()
+        let completed = expectation(description: "Read or change the local story action state")
+        URLSession.shared.dataTask(with: request) { data, urlResponse, error in
+            response.store(Result {
+                if let error { throw error }
+                guard (urlResponse as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                return try JSONDecoder().decode(StoryActionState.self, from: data ?? Data())
+            })
+            completed.fulfill()
+        }.resume()
+        wait(for: [completed], timeout: 10)
+        return try response.value()
+    }
+
+    @MainActor
+    func testStorySaveConfirmationYieldsToFreshStateAfterRefreshFailure() async throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let original = try storyActionState()
+        let originalVote = try feedSwipeVoteFixture(blocked: false)
+        _ = try storyActionState(saved: false, hidden: false)
+        try setStoryActionSnapshotHeld(false)
+        let app = configuredApplication()
+        app.launchArguments += ["-tabBarMinimizePreference", "never",
+            "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "none"]
+        addTeardownBlock {
+            app.terminate()
+            try self.setStoryActionSnapshotHeld(false)
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden)
+            _ = try self.feedSwipeVoteFixture(blocked: false, upvoted: originalVote.upvoted)
+        }
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let votes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+        func waitForHeader(_ upvoted: Bool) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                votes.allElementsBoundByIndex.contains {
+                    $0.isHittable && $0.isEnabled && $0.label == (upvoted ? "Remove upvote" : "Upvote")
+                }
+            }, object: app)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+        }
+        waitForHeader(originalVote.upvoted)
+        let titles = app.descendants(matching: .any).matching(identifier: "story-title-\(storyID)")
+        var header: XCUIElement { titles.allElementsBoundByIndex.first { $0.isHittable } ?? titles.firstMatch }
+        let save = app.buttons["swipe-save"]
+        let scroll = app.scrollViews.containing(.any, identifier: "story-title-\(storyID)").firstMatch
+        func refresh() {
+            scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).press(forDuration: 0.1,
+                thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        }
+        func reveal() {
+            for _ in 0..<10 {
+                swipeGesturePreview(header, from: 0.95, to: 0.4, in: app)
+                if save.waitForExistence(timeout: 2), save.isEnabled { return }
+                app.staticTexts["No comments"].tap()
+            }
+            XCTFail("Save action did not become available")
+        }
+        reveal()
+        XCTAssertEqual(save.label, "Save")
+        // Fail only native reads. Save still uses the real authenticated webpage.
+        try setStoryActionSnapshotHeld(true, failRequests: true)
+        save.tap()
+        reveal()
+        XCTAssertEqual(save.label, "Unsave")
+        XCTAssertTrue(try storyActionState().saved)
+        app.staticTexts["No comments"].tap()
+
+        // Saving triggers a real native background refresh. Observe its failed
+        // request on the server instead of coupling this state regression to
+        // UIKit's refresh-control/error-alert animation synchronization.
+        try await waitForFailedStoryActionRefresh()
+        reveal()
+        XCTAssertEqual(save.label, "Unsave", "A failed refresh must preserve the completed Save")
+        app.staticTexts["No comments"].tap()
+
+        // Another client reverses Save before the native model catches up.
+        XCTAssertFalse(try storyActionState(saved: false).saved)
+        _ = try feedSwipeVoteFixture(upvoted: !originalVote.upvoted)
+        try setStoryActionSnapshotHeld(false)
+        refresh()
+        // The changed vote proves the successful native refresh was published.
+        waitForHeader(!originalVote.upvoted)
+        XCTAssertFalse(try storyActionState().saved)
+        reveal()
+        captureGesture("After refresh — server unsaved, gesture \(save.label)", in: app)
+        XCTAssertEqual(save.label, "Save", "A newer successful refresh must supersede the Save confirmation")
+    }
+
+    func testStorySaveAndHideConfirmationsSurviveHeaderVotes() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        try setStoryActionSnapshotHeld(false)
+        addTeardownBlock { try self.setStoryActionSnapshotHeld(false) }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let votes = app.buttons.matching(identifier: "story-vote-\(storyID)")
+        func headerVote() -> XCUIElement {
+            votes.allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled } ?? votes.firstMatch
+        }
+        func waitForHeader(upvoted: Bool? = nil) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let vote = headerVote()
+                return vote.isHittable && vote.isEnabled &&
+                    (upvoted == nil || vote.label == (upvoted == true ? "Remove upvote" : "Upvote"))
+            }, object: app)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+        }
+        waitForHeader()
+        let initialUpvoted = headerVote().label == "Remove upvote"
+        let headers = app.descendants(matching: .any).matching(identifier: "story-title-\(storyID)")
+        let header = headers.allElementsBoundByIndex.first { $0.isHittable } ?? headers.firstMatch
+        let save = app.buttons["swipe-save"]
+        let hide = app.buttons["swipe-hide"]
+        func revealActions() {
+            // Native swipe presentations can retain disabled buttons if opened
+            // before an asynchronous action finishes. Reopen once it settles.
+            for _ in 0..<8 {
+                swipeGesturePreview(header, from: 0.95, to: 0.4, in: app)
+                XCTAssertTrue(save.waitForExistence(timeout: 5))
+                if save.isEnabled { return }
+                app.staticTexts["No comments"].tap()
+            }
+            XCTAssertTrue(save.isEnabled)
+        }
+        revealActions()
+        let initialSaved = save.label == "Unsave"
+        let initialHidden = hide.label == "Unhide"
+        save.tap()
+        revealActions()
+        XCTAssertEqual(save.label, initialSaved ? "Save" : "Unsave")
+        app.staticTexts["No comments"].tap()
+        headerVote().tap()
+        waitForHeader(upvoted: !initialUpvoted)
+        revealActions()
+        let savedAfterVote = save.label
+        captureGesture("Confirmed save after header vote", in: app)
+
+        hide.tap()
+        revealActions()
+        XCTAssertEqual(hide.label, initialHidden ? "Hide" : "Unhide")
+        app.staticTexts["No comments"].tap()
+        headerVote().tap()
+        waitForHeader(upvoted: initialUpvoted)
+        revealActions()
+        let savedAfterSecondVote = save.label
+        let hiddenAfterSecondVote = hide.label
+        captureGesture("Confirmed save and hide after header vote", in: app)
+
+        // Restore the real account state before reporting any label mismatch.
+        hide.tap()
+        revealActions()
+        save.tap()
+        revealActions()
+        XCTAssertEqual(save.label, initialSaved ? "Unsave" : "Save")
+        XCTAssertEqual(hide.label, initialHidden ? "Unhide" : "Hide")
+        XCTAssertEqual(savedAfterVote, initialSaved ? "Save" : "Unsave")
+        XCTAssertEqual(savedAfterSecondVote, initialSaved ? "Save" : "Unsave")
+        XCTAssertEqual(hiddenAfterSecondVote, initialHidden ? "Hide" : "Unhide")
+        XCTAssertFalse(app.alerts["Error!"].exists)
+    }
+
+    private func setStoryActionSnapshotHeld(_ held: Bool, failRequests: Bool = false) throws {
+        let url = try XCTUnwrap(URL(string: "/_claw_test/story_action_snapshot", relativeTo: localBaseURL()))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("held=\(held)&fail_requests=\(failRequests)&story_id=\(try localStoryID())".utf8)
+        let completed = expectation(description: "Configure the local story action snapshot")
+        URLSession.shared.dataTask(with: request) { _, response, error in
+            XCTAssertNil(error)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+            completed.fulfill()
+        }.resume()
+        wait(for: [completed], timeout: 10)
+    }
+
+    private func waitForFailedStoryActionRefresh() async throws {
+        struct Observation: Decodable { let failed: Bool }
+        let url = try XCTUnwrap(URL(string: "/_claw_test/story_action_snapshot", relativeTo: localBaseURL()))
+        let request = URLRequest(url: url, timeoutInterval: 5)
+        for _ in 0..<50 {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            if try JSONDecoder().decode(Observation.self, from: data).failed { return }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTFail("The local fixture did not receive a failing native story refresh")
+    }
+
+    func testStorySwipeShareAndAccountActions() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "shareLobsters",
+            "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide"
+        ]
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let storyID = try localStoryID()
+        try openLocalStory(storyID, in: app)
+        let header = app.descendants(matching: .any)["story-title-\(storyID)"]
+        XCTAssertTrue(header.waitForExistence(timeout: 20))
+        // A partial swipe exposes both actions without activating the full-swipe share.
+        header.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1,
+            thenDragTo: header.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)))
+        let vote = app.buttons["swipe-vote"]
+        XCTAssertTrue(vote.waitForExistence(timeout: 5))
+        captureGesture("Story right swipe", in: app)
+        vote.tap()
+        XCTAssertTrue(header.waitForExistence(timeout: 10))
+        header.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).press(forDuration: 0.1,
+            thenDragTo: header.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)))
+        let save = app.buttons["swipe-save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        captureGesture("Story left swipe", in: app)
+        save.tap()
+        XCTAssertFalse(app.alerts["Error!"].waitForExistence(timeout: 2))
+        app.staticTexts["No comments"].tap()
+        swipeGesturePreview(header, from: 0.05, to: 0.95, in: app)
+        XCTAssertTrue(shareCopyAction(in: app).waitForExistence(timeout: 15),
+            "Full swipe did not present sharing: \(app.debugDescription)")
+    }
+
+    func testCommentSwipeReplyUsesExistingComposer() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-tabBarMinimizePreference", "never",
+            "-swipe.comments.left.short", "reply", "-swipe.comments.left.long", "none"
+        ]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        selectTab("Newest", in: app)
+        let fixture = app.staticTexts["Claw Parser Compatibility Fixture"]
+        for _ in 0..<8 where !fixture.isHittable { app.swipeUp() }
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10))
+        fixture.tap()
+        let body = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Parser parent")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 15))
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'toggle-comment-'")).firstMatch
+        swipeComment(row, from: 0.95, to: 0.45, in: app)
+        let reply = app.buttons["swipe-reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        captureGesture("Comment reply swipe", in: app)
+        reply.tap()
+        XCTAssertTrue(app.navigationBars["Reply to ~System"].waitForExistence(timeout: 5))
+        captureGesture("Comment reply composer from swipe", in: app)
+    }
+
+    func testCommentSwipeCollapseShareAndReply() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let app = configuredApplication()
+        app.launchArguments += [
+            "-swipe.comments.right.short", "collapse", "-swipe.comments.right.long", "shareComment",
+            "-swipe.comments.left.short", "reply", "-swipe.comments.left.long", "none"
+        ]
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        selectTab("Newest", in: app)
+        let fixture = app.staticTexts["Claw Parser Compatibility Fixture"]
+        for _ in 0..<8 where !fixture.isHittable { app.swipeUp() }
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10))
+        fixture.tap()
+        let body = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Parser parent")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 15))
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'toggle-comment-'")).firstMatch
+        swipeComment(row, from: 0.05, to: 0.6, in: app)
+        let collapse = app.buttons["swipe-collapse"]
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        captureGesture("Comment right swipe", in: app)
+        collapse.tap()
+        XCTAssertFalse(body.exists)
+        swipeComment(row, from: 0.05, to: 0.6, in: app)
+        app.buttons["swipe-collapse"].tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        swipeComment(row, from: 0.05, to: 0.95, in: app)
+        let closeShare = app.buttons["Close"]
+        XCTAssertTrue(shareCopyAction(in: app).waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(closeShare.exists)
+        captureGesture("Comment full swipe sharing", in: app)
+        closeShare.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        swipeComment(row, from: 0.95, to: 0.45, in: app)
+        let reply = app.buttons["swipe-reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        reply.tap()
+        XCTAssertTrue(app.navigationBars["Reply to ~System"].waitForExistence(timeout: 5))
+        captureGesture("Comment reply from swipe", in: app)
+    }
+
+    private func swipeComment(_ row: XCUIElement, from start: CGFloat, to end: CGFloat, in app: XCUIApplication) {
+        // Anchor to the comment's collapse control and drag across the full
+        // scroll width, independent of the control's small touch target.
+        let scroll = app.scrollViews.firstMatch.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let y = row.frame.midY
+        origin.withOffset(CGVector(dx: scroll.minX + scroll.width * start, dy: y)).press(forDuration: 0.1,
+            thenDragTo: origin.withOffset(CGVector(dx: scroll.minX + scroll.width * end, dy: y)))
+    }
+
+    private func captureGesture(_ name: String, in app: XCUIApplication) {
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = name
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    private func shareCopyAction(in app: XCUIApplication) -> XCUIElement {
+        // The system share sheet exposes Copy as a cell on some iOS releases.
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Copy'")).firstMatch
+    }
+
+    private func scrollToStory(_ story: XCUIElement, in app: XCUIApplication,
+                               scrollView: XCUIElement? = nil) {
+        let scroll = scrollView ?? app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        // A hittable title can still sit behind the floating tab bar or at the
+        // edge of a lazy row. Keep gesture targets in the middle of the viewport.
+        var previousFrame: CGRect?
+        for _ in 0..<20 {
+            let viewport = scroll.frame.intersection(app.frame)
+            let safeTop = viewport.minY + viewport.height * 0.2
+            let safeBottom = viewport.minY + viewport.height * 0.65
+            var scrollDown = false
+            if story.exists {
+                let frame = story.frame
+                if story.isHittable && frame.midY >= safeTop && frame.midY <= safeBottom { return }
+                // The final row cannot be centered when there is no content
+                // below it. Do not keep swiping at an already-reached boundary.
+                if story.isHittable, let previousFrame,
+                   abs(frame.midY - previousFrame.midY) < 4 { return }
+                previousFrame = frame
+                scrollDown = frame.midY < safeTop
+            }
+            scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: scrollDown ? 0.35 : 0.7))
+                .press(forDuration: 0.1, thenDragTo: scroll.coordinate(
+                    withNormalizedOffset: CGVector(dx: 0.5, dy: scrollDown ? 0.65 : 0.4)))
+        }
+        XCTAssertTrue(story.isHittable, app.debugDescription)
+    }
+
     func testCompactStorySelectionPreservesTagHistory() throws {
         try requireSplitNavigationFixture()
         try XCTSkipIf(
@@ -316,7 +1528,7 @@ class clawUITests: XCTestCase {
         let avatar = app.images["user-profile-avatar"]
         XCTAssertTrue(avatar.waitForExistence(timeout: 30))
         let expandedWidth = avatar.frame.width
-        let scrollView = app.scrollViews.containing(.segmentedControl, identifier: "user-activity-picker").firstMatch
+        let scrollView = app.scrollViews["user-profile-scroll"]
         XCTAssertTrue(scrollView.exists)
         addScreenshot(named: "Profile sheet avatar expanded")
         let start = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.65))
@@ -923,7 +2135,7 @@ class clawUITests: XCTestCase {
         let expandedWidth = avatar.frame.width
         addScreenshot(named: "Settings profile avatar expanded")
         XCTAssertGreaterThan(expandedWidth, 70)
-        let scrollView = app.scrollViews.containing(.segmentedControl, identifier: "user-activity-picker").firstMatch
+        let scrollView = app.scrollViews["user-profile-scroll"]
         XCTAssertTrue(scrollView.exists)
         scrollView.swipeUp()
         scrollView.swipeUp()

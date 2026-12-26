@@ -178,6 +178,67 @@ The native loader and WebKit document navigations share process-local pacing
 and HTTP 429 cooldown handling. Profile images, WebKit subresources, and the widget's separate
 process are not covered by a single global request budget.
 
+### Swipe gestures (iOS 27 and later)
+
+Open **Settings → Layout → Gestures**, select **Stories** or **Comments**, and
+choose short and long swipe actions in both directions. Swipe the interactive
+sample to preview the current settings without performing any actions or changing
+the sample. On stories and comments, a short swipe reveals buttons and a full
+swipe performs the configured long action. **None** disables a
+slot, and **Reset Gestures to Defaults** restores all eight preferences.
+Layout, Comment Colors, and Gestures share the same preview styling. Layout shows
+multiple loaded Hottest stories when available, with placeholders as a fallback.
+Gesture samples reflect the selected story layout, text size, and comment colors.
+
+Stories default to vote/unvote and share the Lobsters URL on the right, and
+save/unsave and hide/unhide on the left. Comments default to vote/unvote on the
+right and reply on the left, with full swipes disabled. Story sharing also offers
+the submitted URL and its archive URL; comments can share or expand/collapse.
+Voting, saving, hiding, and replying require a signed-in supporter account and
+use the current Lobsters webpage controls. Sharing and collapsing work signed out.
+Save and Hide refresh their webpage first so changes from another client are
+respected, including Unsave and Unhide. Votes reuse the loaded page after a completed
+request; a matching cached vote is checked on a fresh page before confirmation.
+Profile votes with unknown account state read the current state before toggling.
+The app continues to support iOS 26; gesture settings and swipe actions require iOS 27.
+
+Profile story JSON can contain null URLs for text posts and null descriptions for
+link posts. Both decode as empty strings, matching the native HTML models. The
+disposable fixture supports both Lobsters voting APIs and generates links with
+the instance's loopback port. UI checks scroll to shared fixtures and accept the
+system share sheet's Copy action as either a cell or a button.
+
+`testStorySaveAndHideConfirmationsSurviveHeaderVotes` checks that saved/hidden
+labels remain correct across independent header votes. Model tests also cover
+optimistic updates and responses begun before a completed action.
+
+`testStorySaveConfirmationYieldsToFreshStateAfterRefreshFailure` fails native
+story reads through the local fixture's `/_claw_test/story_action_snapshot`
+control while a real WebKit Save succeeds. It waits for that control's GET response
+to confirm a failed background refresh before checking that Unsave is preserved.
+Another client then unsaves the story.
+After recovery, a successful refresh must show Save even though the native saved
+field is unchanged from its original value. Account-state snapshots record when
+their request started, so newer successful reads supersede confirmations while
+older responses, cached copies, failed reads, and optimistic changes do not.
+
+`testStorySaveAndUnhideAfterAnotherClientChangesState` uses the fixture's
+`/_claw_test/story_action_state` control to unsave and hide a story outside Claw.
+After refreshing, it performs Save and Unhide, verifies the server state, and
+reopens the story to check persistence. The session integration test also covers
+the reverse Unsave and Hide actions through a second authenticated webpage.
+
+`testStorySwipeVoteAfterAnotherClientChangesVote` removes a vote outside Claw,
+refreshes the native story, and checks that a swipe Upvote persists after reopening.
+The session integration test checks both Upvote and Unvote after external changes,
+including profile actions whose account state is unknown, while preserving the
+loaded webpage after completed vote requests.
+
+`testFeedSwipeVoteMatchesDisplayedActionWhenRefreshFails` uses the fixture's
+`/_claw_test/feed_swipe_vote` control to fail native feed refreshes while detail
+votes and real WebKit actions continue. It checks both stale Upvote and Unvote
+buttons against the actual local server vote and score, then restores the original vote.
+
 ### Nightly compatibility tests
 
 The Build and Integration Test workflow checks `lobsters/lobsters` nightly at
@@ -237,6 +298,11 @@ from a release archive verified against its pinned SHA-256 checksum. The
 [SimSlim profile](.ci/simslim-ci.json) keeps StoreKit, web, account, and sharing
 services available. Tests run serially on that simulator, so the job does not run
 a watcher across other simulators on the host. Simulator images are not cached.
+The unit-test bundle configures local StoreKit before the app initializes its shared
+store, preventing a fresh test host from caching the Sandbox environment. Entitlement
+tests wait for verified purchase and expiration publication before checking recovery.
+Retries repeat only failed tests, up to three attempts. The test step has a shorter
+timeout than its job so failures and cancellations can retain diagnostics and clean up.
 
 #### Comment depth and link regression tests
 

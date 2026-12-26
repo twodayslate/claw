@@ -23,6 +23,12 @@ enum StoryListHTMLParserError: LocalizedError, Equatable {
 struct ParsedStoryList: Sendable {
     let stories: [NewestStory]
     let skippedStoryCount: Int
+
+    func recordingRequestStarted(at date: Date) -> Self {
+        var stories = stories
+        for index in stories.indices { stories[index].swipeStateRequestStartedAt = date }
+        return Self(stories: stories, skippedStoryCount: skippedStoryCount)
+    }
 }
 
 struct StoryListHTMLParser {
@@ -113,7 +119,10 @@ struct StoryListHTMLParser {
             comments_url: commentsURL.absoluteString,
             submitter_user: fields.submitter,
             user_is_author: fields.userIsAuthor,
-            tags: fields.tags
+            tags: fields.tags,
+            user_upvoted: fields.userUpvoted,
+            user_saved: element.hasClass("saved"),
+            user_hidden: element.hasClass("hidden")
         )
     }
 }

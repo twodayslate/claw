@@ -133,14 +133,15 @@ enum LobstersHTMLParser {
     }
 
     static func score(from element: Element?) throws -> (value: Int, isHidden: Bool, isUnavailable: Bool) {
-        guard let element else {
-            return (0, false, true)
-        }
+        guard let element else { return score(from: nil as String?) }
         let title = try element.attr("title")
-        let candidate = (title.isEmpty ? try element.text() : title)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return score(from: title.isEmpty ? try element.text() : title)
+    }
+
+    static func score(from text: String?) -> (value: Int, isHidden: Bool, isUnavailable: Bool) {
+        let candidate = text?.trimmingCharacters(in: .whitespacesAndNewlines)
         if candidate == "~" { return (0, true, false) }
-        guard let value = Int(candidate) else { return (0, false, true) }
+        guard let candidate, let value = Int(candidate) else { return (0, false, true) }
         return (value, false, false)
     }
 

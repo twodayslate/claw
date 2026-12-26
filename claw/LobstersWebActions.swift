@@ -12,6 +12,57 @@ enum LobstersWebActions {
     });
     """
 
+    static let storyFormAction = """
+    // The session loads a fresh document before resolving save/hide state.
+    const story = document.getElementById('story_' + shortID);
+    if (!story) throw new Error('Story not found');
+    if (story.classList.contains(cssClass) === desiredState) return desiredState;
+    const form = story.querySelector(kind === 'save' ? 'form.saver' : 'form.hider');
+    const button = form?.querySelector('[type="submit"]');
+    if (!form || !button || button.disabled) throw new Error('Story control unavailable');
+    const path = new URL(form.action, document.baseURI).pathname;
+    const originalFetch = window.fetch;
+    let started = false;
+    let complete, fail;
+    const finished = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
+    // Attach the rejection handler before dispatching, including fast HTTP failures.
+    const outcome = finished.then(() => null, error => error);
+    const preventNavigation = event => event.preventDefault();
+    window.fetch = function(input, init) {
+      const url = typeof input === 'string' ? input : input?.url ?? String(input);
+      const response = Reflect.apply(originalFetch, this, [input, init]);
+      if (new URL(url, document.baseURI).pathname === path) {
+        started = true;
+        response.then(result => result.ok ? complete() : fail(new Error('Lobsters returned HTTP ' + result.status)), fail);
+      }
+      return response;
+    };
+    form.addEventListener('submit', preventNavigation, { capture: true });
+    const deadline = Date.now() + 10000;
+    let timer;
+    try {
+      // Controls can appear before Lobsters installs its delegated submit handler.
+      while (!started && Date.now() < deadline) {
+        form.requestSubmit(button);
+        if (!started) await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (!started) throw new Error('Lobsters story handler did not start');
+      const error = await Promise.race([outcome, new Promise(resolve => {
+        timer = setTimeout(() => resolve(new Error('Story action timed out')), Math.max(1, deadline - Date.now()));
+      })]);
+      if (error) throw error;
+      while (story.classList.contains(cssClass) !== desiredState && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      if (story.classList.contains(cssClass) !== desiredState) throw new Error('Story action was not confirmed');
+      return desiredState;
+    } finally {
+      clearTimeout(timer);
+      window.fetch = originalFetch;
+      form.removeEventListener('submit', preventNavigation, { capture: true });
+    }
+    """
+
     static let storyVote = """
     const story = document.getElementById('story_' + shortID);
     if (!story) return { upvoted: null, stage: 'locate-story', error: 'Story not found' };

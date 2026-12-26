@@ -27,6 +27,8 @@ final class LobstersSession: ObservableObject {
 
     enum Action: Equatable {
         case storyVote(String)
+        case storySave(String)
+        case storyHide(String)
         case commentVote(String)
         case postComment
         case reply(String)
@@ -42,6 +44,7 @@ final class LobstersSession: ObservableObject {
         case storyPageUnavailable
         case commentActionFailed
         case voteDidNotChange
+        case storyActionFailed
         case logoutPageUnavailable
         case unverifiedSession
 
@@ -57,6 +60,8 @@ final class LobstersSession: ObservableObject {
                 return "The Lobsters webpage did not contain this story."
             case .commentActionFailed:
                 return "Lobsters did not confirm the comment action."
+            case .storyActionFailed:
+                return "Lobsters did not confirm the story action."
             case .voteDidNotChange:
                 return "Lobsters did not confirm the vote change."
             case .logoutPageUnavailable:
@@ -357,6 +362,67 @@ final class LobstersSession: ObservableObject {
     }
     #endif
 
+    enum StoryInteraction: String {
+        case vote, save, hide
+
+        var cssClass: String {
+            switch self {
+            case .vote: "upvoted"
+            case .save: "saved"
+            case .hide: "hidden"
+            }
+        }
+    }
+
+    struct StoryInteractionConfirmation {
+        let enabled: Bool
+        let confirmedAt: Date
+    }
+
+    /// Apply the displayed state; neutral labels without account state still toggle the webpage.
+    func performStoryInteraction(_ interaction: StoryInteraction, desiredState: Bool?,
+                                 shortID: String, commentsURL: URL?) async throws -> StoryInteractionConfirmation {
+        let action: Action
+        switch interaction {
+        case .vote: action = .storyVote(shortID)
+        case .save: action = .storySave(shortID)
+        case .hide: action = .storyHide(shortID)
+        }
+        return try await perform(action) {
+            let generation = try authenticatedGeneration()
+            // Form actions and the direction of a neutral toggle need current account state.
+            try await ensureStoryPage(shortID: shortID, commentsURL: commentsURL,
+                                      refresh: interaction != .vote || desiredState == nil)
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            let desired: Bool
+            if let desiredState {
+                desired = desiredState
+            } else {
+                let current = try await storyWebClient.callAsyncJavaScript(
+                    "return document.getElementById('story_' + shortID)?.classList.contains(cssClass) ?? null;",
+                    arguments: ["shortID": shortID, "cssClass": interaction.cssClass])
+                guard let current = current as? Bool else { throw SessionError.storyPageUnavailable }
+                desired = !current
+            }
+            if interaction == .vote {
+                try await performVoteAction(script: LobstersWebActions.storyVote, shortID: shortID,
+                    desiredState: desired, selector: "#story_\(shortID)", generation: generation)
+            } else {
+                let result = try await storyWebClient.callAsyncJavaScript(
+                    LobstersWebActions.storyFormAction,
+                    arguments: ["shortID": shortID, "kind": interaction.rawValue,
+                                "cssClass": interaction.cssClass, "desiredState": desired])
+                guard isCurrentSession(generation) else { throw SessionError.signedOut }
+                guard result as? Bool == desired else { throw SessionError.storyActionFailed }
+            }
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            let confirmation = StoryInteractionConfirmation(enabled: desired, confirmedAt: Date())
+            try await confirmStoryInteraction(interaction, shortID: shortID, enabled: desired,
+                                              generation: generation)
+            return confirmation
+        }
+    }
+
     func setStoryUpvoted(
         _ upvoted: Bool,
         shortID: String,
@@ -382,7 +448,9 @@ final class LobstersSession: ObservableObject {
                 selector: "#story_\(shortID)",
                 generation: generation
             )
-            contentRefresher.invalidate()
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            try await confirmStoryInteraction(.vote, shortID: shortID, enabled: upvoted,
+                                              generation: generation)
             Self.logger.info(
                 "Story vote confirmed shortID=\(shortID, privacy: .public) desired=\(upvoted)"
             )
@@ -644,6 +712,32 @@ final class LobstersSession: ObservableObject {
         return sessionGeneration
     }
 
+    private func confirmStoryInteraction(
+        _ interaction: StoryInteraction,
+        shortID: String,
+        enabled: Bool,
+        generation: UInt
+    ) async throws {
+        var refreshedStory: NewestStory?
+        if interaction == .vote, UserStoryFetcher.containsStory(shortID: shortID) {
+            do {
+                let url = APIConfiguration.shared.storyURL(shortId: shortID)
+                let page = try await pageLoader.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+                let result = try await StoryListHTMLParser.parseOffMain(
+                    page.html, pageURL: page.response.url ?? url)
+                refreshedStory = result.stories.first { $0.short_id == shortID }
+            } catch {
+                // The vote already succeeded. Keep the last loaded score if its
+                // follow-up read fails, rather than reporting a failed action.
+                Self.log(error, message: "Profile story score refresh failed shortID=\(shortID)")
+            }
+        }
+        guard isCurrentSession(generation) else { throw SessionError.signedOut }
+        UserStoryFetcher.confirmInteraction(interaction, shortID: shortID, enabled: enabled,
+                                           refreshedStory: refreshedStory)
+        contentRefresher.invalidate()
+    }
+
     private func performVoteAction(
         script: String,
         shortID: String,
@@ -653,13 +747,15 @@ final class LobstersSession: ObservableObject {
     ) async throws {
         var actionError: Error?
         do {
-            let result = try await storyWebClient.callAsyncJavaScript(
-                script,
-                arguments: [
-                    "shortID": shortID,
-                    "desiredState": desiredState
-                ]
-            )
+            let arguments: [String: Any] = ["shortID": shortID, "desiredState": desiredState]
+            var result = try await storyWebClient.callAsyncJavaScript(script, arguments: arguments)
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            if (result as? [String: Any])?["stage"] as? String == "already-matched" {
+                // Revalidate a retained story match on its current server page.
+                try await ensureStoryPage(shortID: shortID, commentsURL: nil, refresh: true)
+                guard isCurrentSession(generation) else { throw SessionError.signedOut }
+                result = try await storyWebClient.callAsyncJavaScript(script, arguments: arguments)
+            }
             let values = result as? [String: Any]
             let reportedState = values?["upvoted"] as? Bool
             let stage = values?["stage"] as? String ?? "missing"
@@ -681,9 +777,8 @@ final class LobstersSession: ObservableObject {
             guard reportedState == desiredState, pageError == nil else {
                 throw SessionError.voteDidNotChange
             }
-            // The Lobsters handler completed its request and updated the DOM.
-            // The native model is updated optimistically by StoryView, so a full
-            // document reload is unnecessary on the successful path.
+            // The handler completed its request, or a fresh document confirmed the state.
+            // StoryView updates its native model optimistically; no follow-up reload is needed.
             return
         } catch {
             // The webpage action can finish before WebKit reports a JavaScript
@@ -705,10 +800,17 @@ final class LobstersSession: ObservableObject {
                 throw SessionError.signedOut
             }
             let result = try await storyWebClient.callAsyncJavaScript(
-                "return document.querySelector(selector)?.classList.contains('upvoted') ?? null;",
+                """
+                const item = document.querySelector(selector);
+                return {
+                  upvoted: item?.classList.contains('upvoted') ?? null
+                };
+                """,
                 arguments: ["selector": selector]
             )
-            let persistedState = result as? Bool
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            let values = result as? [String: Any]
+            let persistedState = values?["upvoted"] as? Bool
             Self.logger.info(
                 "Vote reload verification shortID=\(shortID, privacy: .public) desired=\(desiredState) persisted=\(String(describing: persistedState), privacy: .public)"
             )
@@ -767,16 +869,17 @@ final class LobstersSession: ObservableObject {
 
     private func ensureStoryPage(
         shortID: String,
-        commentsURL: URL?
+        commentsURL: URL?,
+        refresh: Bool = false
     ) async throws {
-        if !storyWebClient.isLoading,
+        if !refresh, !storyWebClient.isLoading,
            APIConfiguration.shared.isLobstersURL(storyWebClient.currentURL),
            (try? await pageContainsStory(shortID)) == true {
             return
         }
 
         _ = try await storyWebClient.load(
-            storyURL(shortID: shortID, commentsURL: commentsURL)
+            storyURL(shortID: shortID, commentsURL: commentsURL), refresh: refresh
         )
         guard try await pageContainsStory(shortID) else {
             throw SessionError.storyPageUnavailable

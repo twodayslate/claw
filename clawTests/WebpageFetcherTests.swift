@@ -85,24 +85,32 @@ final class WebpageFetcherTests: XCTestCase {
             forResource: "pro", withExtension: "storekit", subdirectory: "Fixtures"
         ))
         let storeKit = try SKTestSession(contentsOf: configuration)
+        storeKit.resetToDefaultState()
         storeKit.disableDialogs = true
         storeKit.clearTransactions()
         defer { storeKit.clearTransactions() }
         let productID = "claw.cosmetics.yearly.renew"
-        try await storeKit.buyProduct(identifier: productID)
-        try await AppStore.sync()
+        let purchase = try await storeKit.buyProduct(identifier: productID)
+        await purchase.finish()
 
-        // StoreKit publishes the transaction asynchronously after buyProduct.
-        var purchaseIsAvailable = false
-        for _ in 0..<100 where !purchaseIsAvailable {
-            for await result in Transaction.currentEntitlements {
-                if case .verified(let transaction) = result, transaction.productID == productID {
-                    purchaseIsAvailable = true
+        // Wait for StoreKit's actual entitlement publication instead of invoking
+        // the restore flow immediately after a fresh simulator's first purchase.
+        func waitForEntitlement(_ expected: Bool) async throws {
+            for _ in 0..<100 {
+                var available = false
+                for await result in Transaction.currentEntitlements {
+                    if case .verified(let transaction) = result, transaction.productID == productID {
+                        available = true
+                    }
                 }
+                if available == expected { return }
+                try await Task.sleep(for: .milliseconds(100))
             }
-            if !purchaseIsAvailable { try await Task.sleep(for: .milliseconds(20)) }
+            throw NSError(domain: "clawTests.StoreKit", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "StoreKit did not publish the expected entitlement state: \(expected)"
+            ])
         }
-        XCTAssertTrue(purchaseIsAvailable)
+        try await waitForEntitlement(true)
         let connectivity = ConnectivityRecovery(monitor: nil)
         var catalogRequested = false
         var catalogUnavailable = true
@@ -138,6 +146,9 @@ final class WebpageFetcherTests: XCTestCase {
 
         try storeKit.expireSubscription(productIdentifier: productID)
         try await AppStore.sync()
+        // Expiration is published asynchronously. Reconnect only after StoreKit
+        // reflects it, so recovery cannot race an older entitlement snapshot.
+        try await waitForEntitlement(false)
         connectivity.update(isConnected: false)
         connectivity.update(isConnected: true)
         for _ in 0..<100 where model.owned {
@@ -621,6 +632,7 @@ final class WebpageFetcherTests: XCTestCase {
             "Anonymous story",
             isLoadedBy: fetcher
         )
+        let initialRequestTime = try XCTUnwrap(fetcher.story?.swipeState.requestStartedAt)
 
         title = "Authenticated story"
         StoryFetcher.cachedStories.removeAll()
@@ -631,6 +643,7 @@ final class WebpageFetcherTests: XCTestCase {
             "Authenticated story",
             isLoadedBy: fetcher
         )
+        XCTAssertGreaterThan(try XCTUnwrap(fetcher.story?.swipeState.requestStartedAt), initialRequestTime)
     }
 
     @MainActor
@@ -1050,6 +1063,7 @@ extension WebpageFetcherTests {
             }
             try await fetcher.load()
             XCTAssertEqual(fetcher.items.map(\.short_id), ["good"])
+            let initialRequestTime = try XCTUnwrap(fetcher.items.first?.swipeState.requestStartedAt)
             XCTAssertEqual(fetcher.skippedStoryCount, 1)
             XCTAssertEqual(fetcher.page, 2)
             responseHTML = "<html><h1>Temporary server error</h1></html>"
@@ -1059,16 +1073,21 @@ extension WebpageFetcherTests {
             } catch {}
             XCTAssertTrue(fetcher.loadFailed)
             XCTAssertEqual(fetcher.items.map(\.short_id), ["good"])
+            XCTAssertEqual(fetcher.items.first?.swipeState.requestStartedAt, initialRequestTime,
+                           "Failed refreshes must not make retained account state authoritative")
             XCTAssertEqual(fetcher.skippedStoryCount, 1)
             XCTAssertEqual(fetcher.page, 2, "A failed refresh must preserve the pagination cursor")
             responseHTML = "<ol class='stories'><li class='story' data-shortid='next'><h2 class='link'><a class='u-url' href='/s/next'>Next</a></h2></li></ol>"
             try await fetcher.more(fetcher.items.last)
             XCTAssertTrue(requestedPaths.last?.hasSuffix("/page/2") == true)
             XCTAssertEqual(fetcher.items.map(\.short_id), ["good", "next"])
+            XCTAssertEqual(fetcher.items.first?.swipeState.requestStartedAt, initialRequestTime)
+            XCTAssertGreaterThan(try XCTUnwrap(fetcher.items.last?.swipeState.requestStartedAt), initialRequestTime)
             XCTAssertEqual(fetcher.skippedStoryCount, 1, "A successful next page must retain the earlier warning")
             XCTAssertFalse(fetcher.loadFailed)
             try await fetcher.load()
             XCTAssertEqual(fetcher.items.map(\.short_id), ["next"])
+            XCTAssertGreaterThan(try XCTUnwrap(fetcher.items.first?.swipeState.requestStartedAt), initialRequestTime)
             XCTAssertEqual(fetcher.skippedStoryCount, 0)
             fetcher.invalidateContent()
             XCTAssertTrue(fetcher.items.isEmpty)
@@ -1700,6 +1719,74 @@ extension WebpageFetcherTests {
         let deleted = row.replacingOccurrences(of: "<p>Hello <em>reader</em></p>", with: "<p><span class='na'>[deleted]</span></p>")
         let deletedComment = try XCTUnwrap(UserCommentParser.parse("<ol class='comments'>" + deleted + "</ol>", pageURL: url, username: "test").first)
         XCTAssertTrue(deletedComment.html.contains("[deleted]"))
+    }
+
+    @MainActor
+    func testConfirmedProfileStoryInteractionsKeepLoadedPagesAndPagingCursor() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let stories = UserStoryFetcher(username: "test", pageLoader: loader)
+        let firstPage = (0..<25).map { index in
+            var story = NewestStory.placeholder
+            story.short_id = "profile-\(index)"
+            return story
+        }
+        var lastStory = NewestStory.placeholder
+        lastStory.short_id = "profile-page-two"
+        lastStory.score = 10
+        let otherProfile = UserStoryFetcher(username: "test", pageLoader: loader)
+        otherProfile.items = [lastStory]
+        var requests = 0
+        WebpageURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(url.host ?? ""))
+            requests += 1
+            let page = url.path.contains("/page/2") ? [lastStory] : firstPage
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    try JSONEncoder().encode(page))
+        }
+        try await stories.loadIfEmpty()
+        try await stories.more(try XCTUnwrap(stories.items.last))
+        let loadedIDs = stories.items.map(\.id)
+        let cursor = stories.page
+        XCTAssertEqual(loadedIDs.count, 26)
+
+        UserStoryFetcher.confirmInteraction(.save, shortID: lastStory.id, enabled: true)
+        UserStoryFetcher.confirmInteraction(.hide, shortID: lastStory.id, enabled: true)
+        var refreshedStory = lastStory
+        refreshedStory.score = 17
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, refreshedStory: refreshedStory)
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, refreshedStory: refreshedStory)
+        let voted = try XCTUnwrap(stories.items.last)
+        XCTAssertEqual(voted.score, 17, "Use the confirmed score even when the public profile is stale or has no account state")
+        XCTAssertEqual(otherProfile.items.first?.score, 17, "Every loaded profile must receive the confirmed score")
+        XCTAssertEqual(voted.swipeState, StorySwipeState(upvoted: true, saved: true, hidden: true))
+        XCTAssertEqual(voted.id, lastStory.id)
+        XCTAssertNotEqual(voted, lastStory, "SwiftUI must recognize changed values with the same story identity")
+        refreshedStory.score = 16
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: false, refreshedStory: refreshedStory)
+        XCTAssertEqual(stories.items.last?.score, 16)
+        XCTAssertEqual(otherProfile.items.first?.score, 16)
+        stories.clearConfirmedInteractions()
+        XCTAssertEqual(stories.items.last?.swipeState, StorySwipeState())
+        XCTAssertEqual(stories.items.last?.score, 16, "Changing accounts must retain the public score")
+        XCTAssertEqual(stories.items.map(\.id), loadedIDs)
+        XCTAssertEqual(stories.page, cursor)
+        UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true)
+        XCTAssertEqual(stories.items.last?.score, 16, "A failed score refresh must retain the last loaded value")
+        XCTAssertEqual(stories.items.last?.user_upvoted, true, "The completed vote still updates account state")
+        for (hidden, unavailable) in [(true, false), (false, true)] {
+            refreshedStory.score_is_hidden = hidden
+            refreshedStory.score_is_unavailable = unavailable
+            UserStoryFetcher.confirmInteraction(.vote, shortID: lastStory.id, enabled: true, refreshedStory: refreshedStory)
+            XCTAssertEqual(stories.items.last?.score_is_hidden, hidden)
+            XCTAssertEqual(stories.items.last?.score_is_unavailable, unavailable)
+        }
+        XCTAssertEqual(requests, 2, "Confirmed actions must preserve loaded pages without reloading page one")
     }
 
     @MainActor

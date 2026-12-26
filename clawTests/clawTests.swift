@@ -14,6 +14,149 @@ import SwiftUI
 
 class clawTests: XCTestCase {
 
+    @MainActor
+    func testSwipePreferencesPersistAndKeepStoriesSeparateFromComments() throws {
+        let name = "claw.tests.swipes.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let stories = SwipePreferences(scope: .stories, store: defaults)
+        let comments = SwipePreferences(scope: .comments, store: defaults)
+        XCTAssertEqual(stories.rightShort, .vote)
+        XCTAssertEqual(stories.rightLong, .shareLobsters)
+        XCTAssertEqual(stories.leftShort, .save)
+        XCTAssertEqual(stories.leftLong, .hide)
+        XCTAssertEqual(comments.rightShort, .vote)
+        XCTAssertEqual(comments.rightLong, .none)
+        XCTAssertEqual(comments.leftShort, .reply)
+        XCTAssertEqual(comments.leftLong, .none)
+        stories.rightShort = .none
+        stories.leftLong = .shareCache
+        let restored = SwipePreferences(scope: .stories, store: defaults)
+        XCTAssertEqual(restored.rightShort, .none)
+        XCTAssertEqual(restored.leftLong, .shareCache)
+        XCTAssertEqual(comments.rightShort, .vote)
+        XCTAssertEqual(comments.leftLong, .none)
+    }
+
+    func testSwipeFullActionComesFirstAndNoneAndDuplicatesDoNotCreateButtons() {
+        XCTAssertEqual(SwipePreferences.orderedActions(short: .vote, long: .shareLobsters), [.shareLobsters, .vote])
+        XCTAssertEqual(SwipePreferences.orderedActions(short: .reply, long: .none), [.reply])
+        XCTAssertEqual(SwipePreferences.orderedActions(short: .none, long: .hide), [.hide])
+        XCTAssertEqual(SwipePreferences.orderedActions(short: .save, long: .save), [.save])
+        XCTAssertTrue(SwipePreferences.orderedActions(short: .none, long: .none).isEmpty)
+    }
+
+    func testStorySwipeConfirmationsSurviveUnrelatedModelChanges() {
+        var confirmations = StorySwipeConfirmations()
+        var model = StorySwipeState(upvoted: false, saved: false, hidden: false)
+        confirmations.confirm(.save, enabled: true)
+        confirmations.confirm(.hide, enabled: true)
+
+        // A native vote updates optimistically while the save/hide refresh is pending.
+        model.upvoted = true
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model),
+            StorySwipeState(upvoted: true, saved: true, hidden: true))
+
+        // A failed vote may roll back without discarding either completed action.
+        model.upvoted = false
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model),
+            StorySwipeState(upvoted: false, saved: true, hidden: true))
+
+        // Saved catches up first; only that confirmation should be released.
+        model.saved = true
+        confirmations.reconcile(with: model)
+        model.saved = false
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model),
+            StorySwipeState(upvoted: false, saved: false, hidden: true))
+
+        model.hidden = true
+        confirmations.reconcile(with: model)
+        model.hidden = false
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model), model)
+    }
+
+    func testStorySwipeConfirmationsRetainFalseAndUnknownModelValues() {
+        var confirmations = StorySwipeConfirmations()
+        var model = StorySwipeState(upvoted: true, saved: true, hidden: true)
+        confirmations.confirm(.vote, enabled: false)
+        confirmations.confirm(.save, enabled: false)
+        confirmations.confirm(.hide, enabled: false)
+        XCTAssertEqual(confirmations.resolving(model),
+            StorySwipeState(upvoted: false, saved: false, hidden: false))
+        model = StorySwipeState()
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model),
+            StorySwipeState(upvoted: false, saved: false, hidden: false))
+
+        model = StorySwipeState(upvoted: false, saved: false, hidden: false)
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations, StorySwipeConfirmations())
+        model = StorySwipeState(upvoted: true, saved: true, hidden: true)
+        XCTAssertEqual(confirmations.resolving(model), model)
+    }
+
+    func testStoryParsersRetainAuthenticatedSwipeState() throws {
+        let html = """
+        <ol class="stories"><li class="story upvoted saved hidden" data-shortid="swipe1">
+          <span class="link"><a class="u-url" href="https://example.com">Swipe fixture</a></span>
+          <div class="voters"><a class="upvoter">4</a></div>
+          <span class="comments_label"><a href="/s/swipe1">0 comments</a></span>
+        </li></ol>
+        """
+        let url = URL(string: "http://localhost:3000/s/swipe1")!
+        let feed = try StoryListHTMLParser.parse(html, pageURL: url)
+        let expected = StorySwipeState(upvoted: true, saved: true, hidden: true)
+        XCTAssertEqual(feed.stories.first?.swipeState, expected)
+        XCTAssertEqual(try StoryHTMLParser.parse(html, pageURL: url).swipeState, expected)
+        let anonymous = html.replacingOccurrences(of: "story upvoted saved hidden", with: "story")
+        XCTAssertEqual(try StoryListHTMLParser.parse(anonymous, pageURL: url).stories.first?.swipeState, StorySwipeState(upvoted: false, saved: false, hidden: false))
+    }
+
+    func testStorySwipeConfirmationsYieldToNewerRequestsIncludingUnchangedValues() {
+        for enabled in [true, false] {
+            var confirmations = StorySwipeConfirmations()
+            for interaction in [LobstersSession.StoryInteraction.vote, .save, .hide] {
+                confirmations.confirm(interaction, enabled: enabled, confirmedAt: Date(timeIntervalSince1970: 200))
+            }
+            var model = StorySwipeState(upvoted: !enabled, saved: !enabled, hidden: !enabled,
+                                       requestStartedAt: Date(timeIntervalSince1970: 100))
+            // A response begun before the actions can arrive after they finish.
+            confirmations.reconcile(with: model)
+            XCTAssertEqual(confirmations.resolving(model).saved, enabled)
+            XCTAssertEqual(confirmations.resolving(model).hidden, enabled)
+            XCTAssertEqual(confirmations.resolving(model).upvoted, enabled)
+            // The next successful request returns the same Boolean values after
+            // another client has reversed the actions. Its timing must win.
+            model.requestStartedAt = Date(timeIntervalSince1970: 300)
+            confirmations.reconcile(with: model)
+            XCTAssertEqual(confirmations.resolving(model), model)
+            XCTAssertEqual(confirmations, StorySwipeConfirmations())
+        }
+    }
+
+    func testStorySwipeConfirmationsOrderFieldsAndHandleRefreshBeforeTaskResumes() {
+        var confirmations = StorySwipeConfirmations()
+        let model = StorySwipeState(upvoted: false, saved: false, hidden: false,
+                                   requestStartedAt: Date(timeIntervalSince1970: 200))
+        // A refresh may publish between webpage confirmation and the caller resuming.
+        confirmations.confirm(.save, enabled: true, confirmedAt: Date(timeIntervalSince1970: 100))
+        confirmations.confirm(.hide, enabled: true, confirmedAt: Date(timeIntervalSince1970: 300))
+        confirmations.reconcile(with: model)
+        XCTAssertEqual(confirmations.resolving(model).saved, false)
+        XCTAssertEqual(confirmations.resolving(model).hidden, true, "The same response predates the later Hide")
+        var optimistic = model
+        optimistic.upvoted = true
+        confirmations.reconcile(with: optimistic)
+        XCTAssertEqual(confirmations.resolving(optimistic).hidden, true, "An optimistic vote is not a fresh read")
+        let unknown = StorySwipeState(requestStartedAt: Date(timeIntervalSince1970: 400))
+        confirmations.reconcile(with: unknown)
+        XCTAssertEqual(confirmations.resolving(unknown).hidden, true, "Missing account fields cannot supersede a confirmation")
+    }
+
     func testSettingsIconsFollowPrimaryAccentAppearance() {
         var environment = EnvironmentValues()
         environment.colorScheme = .light
@@ -123,6 +266,20 @@ class clawTests: XCTestCase {
         text["url"] = 42
         let malformed = try JSONSerialization.data(withJSONObject: text)
         XCTAssertThrowsError(try JSONDecoder().decode(NewestStory.self, from: malformed))
+    }
+
+    func testUserStoriesDecodeNullDescriptionsAsEmpty() throws {
+        let article = NewestStory.placeholder
+        var link = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(article)) as? [String: Any])
+        link["description"] = NSNull()
+        let page = try JSONSerialization.data(withJSONObject: [link])
+        let stories = try JSONDecoder().decode([NewestStory].self, from: page)
+        XCTAssertEqual(stories.first?.description, "")
+        XCTAssertEqual(stories.first?.url, article.url)
+
+        link["description"] = 42
+        XCTAssertThrowsError(try JSONDecoder().decode(NewestStory.self,
+            from: JSONSerialization.data(withJSONObject: link)))
     }
 
     func testCommentDepthUsesAvailableWidth() {
@@ -1757,6 +1914,79 @@ class clawTests: XCTestCase {
             )
             XCTAssertEqual(updatedState, !initialState)
 
+            let swipeConfirmed = try await session.performStoryInteraction(.vote, desiredState: initialState,
+                shortID: fixtureID, commentsURL: storyURL)
+            XCTAssertEqual(swipeConfirmed.enabled, initialState)
+            XCTAssertEqual(storyClient.completedNavigationCount, completedNavigations,
+                           "A completed swipe vote request must keep the loaded page")
+
+            for interaction in [LobstersSession.StoryInteraction.vote, .save, .hide] {
+                // A stale row can request a state the retained webpage already has.
+                // Repeating that request must never reverse the displayed action.
+                for desiredState in [true, true, false, false] {
+                    let confirmed = try await session.performStoryInteraction(interaction, desiredState: desiredState,
+                        shortID: fixtureID, commentsURL: storyURL)
+                    XCTAssertEqual(confirmed.enabled, desiredState)
+                    let actualState = try await storyClient.callAsyncJavaScript(
+                        "return document.getElementById('story_' + shortID).classList.contains(cssClass);",
+                        arguments: ["shortID": fixtureID, "cssClass": interaction.cssClass])
+                    XCTAssertEqual(actualState as? Bool, desiredState, "\(interaction) must apply the requested state")
+                }
+                // JSON profile rows have neutral labels until account state is known.
+                for expected in [true, false] {
+                    let confirmed = try await session.performStoryInteraction(interaction, desiredState: nil,
+                        shortID: fixtureID, commentsURL: storyURL)
+                    XCTAssertEqual(confirmed.enabled, expected, "A neutral action must resolve the current webpage state")
+                }
+            }
+
+            // Another webpage can change the account while the action client
+            // retains a document whose class already matches the next request.
+            let otherClient = LobstersWebViewClient(dataStore: dataStore)
+            func persistedState(_ interaction: LobstersSession.StoryInteraction) async throws -> Bool? {
+                let page = try await pageLoader.load(storyURL)
+                let story = try StoryHTMLParser.parse(page.html, pageURL: storyURL)
+                switch interaction {
+                case .vote: return story.user_upvoted
+                case .save: return story.user_saved
+                case .hide: return story.user_hidden
+                }
+            }
+            func changeElsewhere(_ interaction: LobstersSession.StoryInteraction, to desired: Bool) async throws {
+                _ = try await otherClient.load(storyURL, refresh: true)
+                let script = interaction == .vote ? LobstersWebActions.storyVote : LobstersWebActions.storyFormAction
+                let result = try await otherClient.callAsyncJavaScript(script,
+                    arguments: ["shortID": fixtureID, "kind": interaction.rawValue,
+                                "cssClass": interaction.cssClass, "desiredState": desired])
+                let confirmed = interaction == .vote
+                    ? (result as? [String: Any])?["upvoted"] as? Bool : result as? Bool
+                XCTAssertEqual(confirmed, desired)
+                let persisted = try await persistedState(interaction)
+                XCTAssertEqual(persisted, desired)
+            }
+            for interaction in [LobstersSession.StoryInteraction.vote, .save, .hide] {
+                for desired in [true, false] {
+                    _ = try await session.performStoryInteraction(interaction, desiredState: desired,
+                        shortID: fixtureID, commentsURL: storyURL)
+                    try await changeElsewhere(interaction, to: !desired)
+
+                    let confirmed = try await session.performStoryInteraction(interaction, desiredState: desired,
+                        shortID: fixtureID, commentsURL: storyURL)
+                    XCTAssertEqual(confirmed.enabled, desired)
+                    let persisted = try await persistedState(interaction)
+                    XCTAssertEqual(persisted, desired,
+                                   "\(interaction) must persist after another client changes the account")
+                    if interaction == .vote {
+                        try await changeElsewhere(interaction, to: !desired)
+                        let toggled = try await session.performStoryInteraction(interaction, desiredState: nil,
+                            shortID: fixtureID, commentsURL: storyURL)
+                        XCTAssertEqual(toggled.enabled, desired, "A neutral vote must toggle the current server state")
+                        let toggledState = try await persistedState(interaction)
+                        XCTAssertEqual(toggledState, desired)
+                    }
+                }
+            }
+
             try await deleteFixtureStory(
                 fixtureID,
                 in: feedClient,
@@ -1890,6 +2120,18 @@ class clawTests: XCTestCase {
             storyID: storyID,
             initialState: initialStoryVote
         )
+
+        // Exercise the real save/hide forms and verify persistence across navigation.
+        for (kind, cssClass) in [("save", "saved"), ("hide", "hidden")] {
+            for desired in [true, false] {
+                let result = try await client.callAsyncJavaScript(LobstersWebActions.storyFormAction,
+                    arguments: ["shortID": storyID, "kind": kind, "cssClass": cssClass, "desiredState": desired])
+                XCTAssertEqual(result as? Bool, desired)
+                _ = try await client.load(storyURL)
+                let persisted = try StoryHTMLParser.parse(try await pageHTML(from: client), pageURL: storyURL)
+                XCTAssertEqual(kind == "save" ? persisted.user_saved : persisted.user_hidden, desired)
+            }
+        }
 
         let marker = "Claw webpage action \(UUID().uuidString)"
         let parentResult = try await client.callAsyncJavaScript(

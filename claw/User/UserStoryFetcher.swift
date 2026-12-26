@@ -2,6 +2,13 @@ import Foundation
 
 @MainActor
 final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
+    private final class WeakReference {
+        weak var value: UserStoryFetcher?
+
+        init(_ value: UserStoryFetcher) { self.value = value }
+    }
+
+    private static var liveFetchers = [WeakReference]()
     private static let storiesPerPage = 25
 
     let username: String
@@ -11,6 +18,54 @@ final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
     init(username: String, pageLoader: LobstersPageLoader = .shared) {
         self.username = username
         self.pageLoader = pageLoader
+        super.init()
+        Self.liveFetchers.append(WeakReference(self))
+    }
+
+    static func confirmInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String,
+                                   enabled: Bool, refreshedStory: NewestStory? = nil) {
+        liveFetchers.removeAll { $0.value == nil }
+        for fetcher in liveFetchers.compactMap(\.value) {
+            fetcher.confirmInteraction(interaction, shortID: shortID, enabled: enabled,
+                                       refreshedStory: refreshedStory)
+        }
+    }
+
+    static func containsStory(shortID: String) -> Bool {
+        liveFetchers.contains { $0.value?.items.contains { $0.short_id == shortID } == true }
+    }
+
+    private func confirmInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String,
+                                    enabled: Bool, refreshedStory: NewestStory?) {
+        guard let index = items.firstIndex(where: { $0.short_id == shortID }) else { return }
+        var story = items[index]
+        switch interaction {
+        case .vote:
+            // The retained webpage adjusts its old score locally. Only a fresh
+            // server read can reconcile votes made by other accounts meanwhile.
+            if let refreshedStory, refreshedStory.short_id == shortID {
+                story.score = refreshedStory.score
+                story.score_is_hidden = refreshedStory.score_is_hidden
+                story.score_is_unavailable = refreshedStory.score_is_unavailable
+            }
+            story.user_upvoted = enabled
+        case .save:
+            story.user_saved = enabled
+        case .hide:
+            story.user_hidden = enabled
+        }
+        // Update the loaded row without replacing the profile's pagination or navigation.
+        items[index] = story
+    }
+
+    func clearConfirmedInteractions() {
+        items = items.map { item in
+            var story = item
+            story.user_upvoted = nil
+            story.user_saved = nil
+            story.user_hidden = nil
+            return story
+        }
     }
 
     override func load() async throws {

@@ -64,6 +64,7 @@ struct NewestView: View {
                     }
                 }
             }
+            .clawSwipeActionsContainer()
             .task {
                 guard observableSheet.sheet == nil else {
                     return

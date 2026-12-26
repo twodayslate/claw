@@ -107,6 +107,8 @@ struct UserView: View {
 
             }
         }
+        .clawSwipeActionsContainer()
+        .accessibilityIdentifier("user-profile-scroll")
         .onScrollGeometryChange(for: CGFloat.self, of: { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         }) { _, offset in

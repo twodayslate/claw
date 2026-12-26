@@ -62,6 +62,8 @@ public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: V
     var composerContent: ((CommentComposerMode) -> CommentComposerView)? = nil
     var willPresentComposer: () -> Void = {}
     var continuationContent: ((String) -> AnyView)? = nil
+    var swipeActionEnabled: (SwipeAction, Comment) -> Bool = { _, _ in false }
+    var performSwipeAction: (SwipeAction, Comment) -> Void = { _, _ in }
     @State private var commentComposer: CommentComposerMode?
     @State private var sharedComment: Comment?
     @State private var expansion = CommentExpansionState()
@@ -77,7 +79,8 @@ public struct HierarchyList<RowContent, HeaderContent>: View where RowContent: V
                     highlighted: row.id == highlightedCommentID,
                     isExpanded: $expansion[expanded: row.id], sharedComment: $sharedComment,
                     commentComposer: $commentComposer, composerContent: composerContent,
-                    willPresentComposer: willPresentComposer, continuationContent: continuationContent)
+                    willPresentComposer: willPresentComposer, continuationContent: continuationContent,
+                    swipeActionEnabled: swipeActionEnabled, performSwipeAction: performSwipeAction)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -103,14 +106,18 @@ private struct CommentThreadView<RowContent, HeaderContent>: View where RowConte
     let rowContent: (Comment, Binding<CommentComposerMode?>) -> RowContent
     var composerContent: ((CommentComposerMode) -> CommentComposerView)? = nil
     var willPresentComposer: () -> Void = {}
+    let swipeActionEnabled: (SwipeAction, Comment) -> Bool
+    let performSwipeAction: (SwipeAction, Comment) -> Void
 
     var body: some View {
         ScrollView {
             HierarchyList(data: [parent], header: header, rowContent: rowContent,
                 rootDepth: parentDepth, composerContent: composerContent,
-                willPresentComposer: willPresentComposer)
+                willPresentComposer: willPresentComposer,
+                swipeActionEnabled: swipeActionEnabled, performSwipeAction: performSwipeAction)
                 .padding(.bottom)
         }
+        .clawSwipeActionsContainer()
         .navigationTitle("Thread")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -127,6 +134,8 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
     var composerContent: ((CommentComposerMode) -> CommentComposerView)?
     var willPresentComposer: () -> Void
     var continuationContent: ((String) -> AnyView)?
+    let swipeActionEnabled: (SwipeAction, Comment) -> Bool
+    let performSwipeAction: (SwipeAction, Comment) -> Void
     @Environment(Settings.self) private var settings
 
     var body: some View {
@@ -156,7 +165,8 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
                         destination: continuationContent?(parent.id) ?? AnyView(
                             CommentThreadView(parent: parent, parentDepth: row.commentDepth,
                                 header: header, rowContent: rowContent, composerContent: composerContent,
-                                willPresentComposer: willPresentComposer)
+                                willPresentComposer: willPresentComposer,
+                                swipeActionEnabled: swipeActionEnabled, performSwipeAction: performSwipeAction)
                         ),
                         presentation: .button
                     ) {
@@ -200,6 +210,15 @@ private struct CommentThreadRowView<RowContent, HeaderContent>: View where RowCo
                     systemImage: isExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
             }
         }
+        .commentSwipeActions(row.comment, isExpanded: $isExpanded, sharedComment: $sharedComment,
+            isEnabled: swipeActionEnabled, perform: { action, comment in
+                if action == .reply {
+                    willPresentComposer()
+                    commentComposer = .reply(comment)
+                } else {
+                    performSwipeAction(action, comment)
+                }
+            })
         .onTapGesture(perform: toggleExpanded)
     }
 
@@ -243,7 +262,7 @@ private struct ThreadContinuationLabel: View {
 }
 
 /// Each row draws its ancestors' guides without measuring or wrapping descendants.
-private struct CommentIndentGuides: View {
+struct CommentIndentGuides: View {
     let indentLevel: Int
     let rootDepth: Int
     @Environment(Settings.self) private var settings

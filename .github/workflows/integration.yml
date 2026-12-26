@@ -442,6 +442,8 @@ jobs:
         run: docker compose run --rm -T -e LOBSTERS_BASE_URL app bin/rails runner - < ../harness/.ci/seed-native-link-fixture.rb
 
       - name: Run unit, integration, and UI tests
+        # Leave time to upload diagnostics and clean up before the job limit.
+        timeout-minutes: 100
         shell: bash
         run: |
           simulator_id='${{ steps.simulator.outputs.sim-udid }}'
@@ -463,9 +465,8 @@ jobs:
           ) &
           storekit_monitor_pid=$!
           trap 'kill "$storekit_monitor_pid" 2>/dev/null || true; wait "$storekit_monitor_pid" 2>/dev/null || true' EXIT
-          # A fresh simulator can fail the first WebKit test
-          # host during process startup. Retry failures in a new host process;
-          # deterministic failures still exhaust all three attempts.
+          # Retry only failed tests. Relaunching each repetition replays the
+          # entire target, including every passing UI test, after one failure.
           # Finish the unit/integration target before starting the UI target.
           for test_target in clawTests clawUITests; do
             xcodebuild \
@@ -480,7 +481,7 @@ jobs:
               -maximum-test-execution-time-allowance 300 \
               -retry-tests-on-failure \
               -test-iterations 3 \
-              -test-repetition-relaunch-enabled YES \
+              -test-repetition-relaunch-enabled NO \
               -resultBundlePath "$RESULTS_DIRECTORY/$test_target.xcresult" \
               -only-testing:"$test_target" \
               CLAW_UI_TEST_BASE_URL="$CLAW_UI_TEST_BASE_URL" \
@@ -490,7 +491,7 @@ jobs:
           done
 
       - name: Capture Lobsters diagnostics
-        if: ${{ failure() && steps.docker-ready.conclusion == 'success' }}
+        if: ${{ always() && (failure() || cancelled()) && steps.docker-ready.conclusion == 'success' }}
         shell: bash
         run: |
           if [[ -f "$LOBSTERS_DIRECTORY/docker-compose.yaml" ]]; then
@@ -504,7 +505,7 @@ jobs:
 
       - name: Upload test diagnostics
         uses: actions/upload-artifact@v7
-        if: ${{ failure() }}
+        if: ${{ always() && (failure() || cancelled()) }}
         with:
           name: integration-test-results-${{ matrix.name }}
           path: ${{ env.RESULTS_DIRECTORY }}

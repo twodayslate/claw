@@ -7,6 +7,7 @@ enum UserActivity: Hashable {
 struct UserActivityView: View {
     @ObservedObject var stories: UserStoryFetcher
     @ObservedObject var comments: UserCommentFetcher
+    @EnvironmentObject private var session: LobstersSession
     let activity: UserActivity
     @Binding var error: Error?
 
@@ -57,6 +58,7 @@ struct UserActivityView: View {
                 }
             }
         }
+        .onChange(of: session.username) { stories.clearConfirmedInteractions() }
     }
 
     private func empty(_ title: LocalizedStringKey, systemImage: String) -> some View {
