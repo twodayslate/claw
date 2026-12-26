@@ -882,8 +882,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
         XCTAssertTrue(picker.buttons["Stories"].isSelected)
         addScreenshot(named: "Profile after sign out")
-        let back = app.navigationBars.buttons["Settings"]
-        if back.exists { back.tap() } else { app.navigationBars.buttons["BackButton"].tap() }
+        // Signing out removes the account NavigationLink and returns to Settings.
         XCTAssertTrue(app.buttons["Sign In to Lobsters"].waitForExistence(timeout: 60))
     }
 
