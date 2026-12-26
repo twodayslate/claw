@@ -930,16 +930,22 @@ class clawUITests: XCTestCase {
     }
 
     private struct SavedPaginationState: Decodable {
+        let username: String
+        let firstTitle: String
         let firstID: String
         let incomingID: String
         let incomingTitle: String
+        let commentID: String?
         let rank: Int
         let upvoted: Bool
     }
 
-    private func savedPaginationFixture(reset: Bool = false) async throws -> SavedPaginationState {
+    private func savedPaginationFixture(reset: Bool = false, commentVote: Bool = false) async throws -> SavedPaginationState {
         let base = try localBaseURL()
-        var request = URLRequest(url: base.appendingPathComponent("_claw_test/saved_pagination"))
+        var url = try XCTUnwrap(URLComponents(url: base.appendingPathComponent("_claw_test/saved_pagination"),
+                                             resolvingAgainstBaseURL: false))
+        if commentVote { url.queryItems = [URLQueryItem(name: "kind", value: "comment")] }
+        var request = URLRequest(url: try XCTUnwrap(url.url))
         if reset { request.httpMethod = "POST" }
         let (data, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
@@ -948,28 +954,39 @@ class clawUITests: XCTestCase {
 
     @MainActor
     func testSavedPaginationRebuildsAfterDiscussionUnvote() async throws {
-        let initial = try await savedPaginationFixture(reset: true)
+        try await assertSavedPaginationRebuildsAfterUnvote(commentVote: false)
+    }
+
+    @MainActor
+    func testSavedPaginationRebuildsAfterCommentUnvote() async throws {
+        try await assertSavedPaginationRebuildsAfterUnvote(commentVote: true)
+    }
+
+    @MainActor
+    private func assertSavedPaginationRebuildsAfterUnvote(commentVote: Bool) async throws {
+        let initial = try await savedPaginationFixture(reset: true, commentVote: commentVote)
         XCTAssertEqual(initial.rank, 1)
         XCTAssertTrue(initial.upvoted)
         let app = configuredApplication()
         addTeardownBlock { app.terminate() }
         app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
         app.launch()
-        let username = "saved_paging"
+        let username = initial.username
         signInToLocalLobstersIfNeeded(app, username: username)
         openSavedStories(in: app, username: username)
         let first = app.staticTexts.matching(identifier: "story-row-\(initial.firstID)")
-            .matching(NSPredicate(format: "label == %@", "Saved pagination story 01")).firstMatch
+            .matching(NSPredicate(format: "label == %@", initial.firstTitle)).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 20))
         first.tap()
-        let vote = app.buttons["story-vote-\(initial.firstID)"].firstMatch
-        waitForLabel("Remove upvote", on: vote)
+        let identifier = commentVote ? "comment-vote-\(try XCTUnwrap(initial.commentID))" : "story-vote-\(initial.firstID)"
+        let vote = app.buttons[identifier].firstMatch
+        waitForLabel(commentVote ? "Remove comment upvote" : "Remove upvote", on: vote)
         vote.tap()
-        waitForLabel("Upvote", on: vote)
-        let changed = try await savedPaginationFixture()
+        waitForLabel(commentVote ? "Upvote comment" : "Upvote", on: vote)
+        let changed = try await savedPaginationFixture(commentVote: commentVote)
         XCTAssertFalse(changed.upvoted)
         XCTAssertEqual(changed.rank, 26)
-        addScreenshot(named: "Discussion after Saved rank change")
+        addScreenshot(named: commentVote ? "Discussion after Saved comment rank change" : "Discussion after Saved rank change")
         let back = app.navigationBars.buttons.matching(NSPredicate(
             format: "identifier == %@ OR identifier == 'BackButton'", username)).firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 10))
@@ -979,7 +996,7 @@ class clawUITests: XCTestCase {
             .matching(NSPredicate(format: "label == %@", initial.incomingTitle)).firstMatch
         let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
         for _ in 0..<16 where !incoming.isHittable { scrollView.swipeUp() }
-        addScreenshot(named: "Saved after rank change")
+        addScreenshot(named: commentVote ? "Saved after comment rank change" : "Saved after rank change")
         XCTAssertTrue(incoming.isHittable, "A ranked page boundary must not skip a saved story")
     }
 

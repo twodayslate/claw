@@ -103,9 +103,9 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
         if !saved { items.removeAll { $0.short_id == shortID } }
     }
 
-    private func invalidatePagination() {
-        // Saves change membership and votes change ranking. Either can move
-        // unseen stories ahead of the cursor, including a page already in flight.
+    func invalidatePagination() {
+        // Saves change membership; story and comment actions can change ranking.
+        // Either can move unseen stories ahead of a cursor, including a page in flight.
         // Keep the displayed rows and their discussion until page one refreshes.
         supersedePendingLoads()
         hasLoadedContent = false

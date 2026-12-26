@@ -14,20 +14,23 @@ class ClawRateLimitFixture
         host: request.host, port: request.port, protocol: request.scheme)
     end
 
-    # A real 26-story Saved list whose first story crosses the page boundary
-    # after Unvote. A separate reader keeps the other tests' saved state intact.
+    # Real 26-story Saved lists whose first story crosses the page boundary
+    # after a story or comment Unvote. Separate readers isolate both fixtures.
     if request.path_info == "/_claw_test/saved_pagination"
       state = Rails.application.executor.wrap do
+        comment_vote = request.params["kind"] == "comment"
+        username = comment_vote ? "saved_comment_paging" : "saved_paging"
+        title = comment_vote ? "Saved comment pagination story" : "Saved pagination story"
         if request.post?
           author = User.find_by!(username: "System")
-          reader = User.find_or_create_by!(username: "saved_paging") do |user|
-            user.email = "saved-paging@lobsters.example"
+          reader = User.find_or_create_by!(username: username) do |user|
+            user.email = "#{username}@lobsters.example"
             user.password = user.password_confirmation = "test"
             user.invited_by_user = author
             user.created_at = 2.years.ago
           end
           stories = 26.times.map do |index|
-            Story.find_or_create_by!(title: "Saved pagination story %02d" % (index + 1)) do |story|
+            Story.find_or_create_by!(title: "#{title} %02d" % (index + 1)) do |story|
               story.user = author
               story.description = "A disposable fixture for ranked Saved pagination."
               story.tags = [Tag.find_by!(tag: "test")]
@@ -36,15 +39,46 @@ class ClawRateLimitFixture
           end
           SavedStory.where(user: reader).where.not(story: stories).delete_all
           stories.each { |story| SavedStory.where(user: reader, story: story).first_or_create! }
-          set_story_vote(stories.first, reader, true)
+          if comment_vote
+            commenter = User.find_or_create_by!(username: "saved_comment_author") do |user|
+              user.email = "saved-comment-author@lobsters.example"
+              user.password = user.password_confirmation = "test"
+              user.invited_by_user = author
+              user.created_at = 2.years.ago
+            end
+            comments = stories.map do |story|
+              set_story_vote(story, reader, true)
+              comment = Comment.find_by(story: story, user: commenter)
+              unless comment
+                # Create valid comments before dating the story back out of
+                # current feeds. The comment-vote endpoint supports old topics.
+                created_at = story.created_at
+                begin
+                  story.update_columns(created_at: 1.hour.ago)
+                  comment = Comment.create!(story: story, user: commenter,
+                    comment: "A disposable comment for ranked Saved pagination.", created_at: created_at)
+                ensure
+                  story.update_columns(created_at: created_at)
+                end
+              end
+              story.update_cached_columns
+              comment
+            end
+            Vote.on(vote: 1, user: reader, comment: comments.first)
+          else
+            set_story_vote(stories.first, reader, true)
+          end
         else
-          reader = User.find_by!(username: "saved_paging")
-          stories = (1..26).map { |index| Story.find_by!(title: "Saved pagination story %02d" % index) }
+          reader = User.find_by!(username: username)
+          stories = (1..26).map { |index| Story.find_by!(title: "#{title} %02d" % index) }
         end
+        comment = Comment.find_by(story: stories.first, user: User.find_by!(username: "saved_comment_author")) if comment_vote
         ordered = Topic.saved(reader, []).pluck(:headline_id)
-        {firstID: stories.first.short_id, incomingID: stories.last.short_id,
+        {username: username, firstTitle: stories.first.title,
+         firstID: stories.first.short_id, incomingID: stories.last.short_id,
          incomingTitle: stories.last.title, rank: ordered.index(stories.first.id) + 1,
-         upvoted: Vote.exists?(story: stories.first, user: reader, comment_id: nil, vote: 1)}
+         commentID: comment&.short_id,
+         upvoted: Vote.exists?(story: stories.first, user: reader, comment_id: comment&.id, vote: 1)}
       end
       return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(state)]]
     end

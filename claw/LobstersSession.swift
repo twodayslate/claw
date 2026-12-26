@@ -568,7 +568,7 @@ final class LobstersSession: ObservableObject {
                 selector: "#c_\(commentID)",
                 generation: generation
             )
-            contentRefresher.invalidate()
+            try confirmCommentInteraction(generation: generation)
         }
     }
 
@@ -653,7 +653,7 @@ final class LobstersSession: ObservableObject {
             guard let persistedID = result as? String, !persistedID.isEmpty else {
                 throw SessionError.commentActionFailed
             }
-            contentRefresher.invalidate()
+            try confirmCommentInteraction(generation: generation)
         }
     }
 
@@ -675,7 +675,7 @@ final class LobstersSession: ObservableObject {
             guard result as? Bool == true else {
                 throw SessionError.commentActionFailed
             }
-            contentRefresher.invalidate()
+            try confirmCommentInteraction(generation: generation)
         }
     }
 
@@ -798,6 +798,16 @@ final class LobstersSession: ObservableObject {
             throw SessionError.signedOut
         }
         return sessionGeneration
+    }
+
+    private func confirmCommentInteraction(generation: UInt) throws {
+        guard isCurrentSession(generation) else { throw SessionError.signedOut }
+        // Comment points contribute to Saved's hotness ordering too. Rebuild
+        // its cursor after comment actions, just as after a story vote.
+        for list in coordinator.savedLists(for: username) {
+            list.invalidatePagination()
+        }
+        contentRefresher.invalidate()
     }
 
     private func confirmStoryInteraction(
