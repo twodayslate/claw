@@ -1,10 +1,12 @@
 import SwiftUI
 
 /// Settings samples never navigate, fetch content, or change account state.
-struct SettingsPreviewCard<Content: View>: View {
+struct SettingsPreviewCard<Content: View, CardShape: InsettableShape>: View {
     let content: Content
+    let shape: CardShape
 
-    init(@ViewBuilder content: () -> Content) {
+    init(shape: CardShape = RoundedRectangle(cornerRadius: 16), @ViewBuilder content: () -> Content) {
+        self.shape = shape
         self.content = content()
     }
 
@@ -12,9 +14,9 @@ struct SettingsPreviewCard<Content: View>: View {
         content
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(uiColor: .systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .clipShape(shape)
             .overlay {
-                RoundedRectangle(cornerRadius: 16)
+                shape
                     .strokeBorder(Color(uiColor: .separator), lineWidth: 0.5)
                     .allowsHitTesting(false)
             }
