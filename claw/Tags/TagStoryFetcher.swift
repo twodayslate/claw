@@ -99,11 +99,7 @@ class TagStoryFetcher: GenericArrayFetcher<NewestStory> {
             self.loadFailed = false
             return
         } catch {
-            guard isCurrentContentGeneration(generation) else {
-                return
-            }
-            loadFailed = true
-            throw error
+            return try handleStoryPageError(error, generation: generation)
         }
         let decodedLists: ParsedStoryList
         do {
@@ -112,11 +108,7 @@ class TagStoryFetcher: GenericArrayFetcher<NewestStory> {
                 pageURL: page.response.url ?? url
             )
         } catch {
-            guard isCurrentContentGeneration(generation) else {
-                return
-            }
-            loadFailed = true
-            throw error
+            return try handleStoryPageError(error, generation: generation)
         }
         guard isCurrentContentGeneration(generation) else {
             return
@@ -153,11 +145,7 @@ class TagStoryFetcher: GenericArrayFetcher<NewestStory> {
                 pageURL: page.response.url ?? url
             )
         } catch {
-            guard isCurrentContentGeneration(generation) else {
-                return
-            }
-            loadFailed = true
-            throw error
+            return try handleStoryPageError(error, generation: generation)
         }
         guard isCurrentContentGeneration(generation) else {
             return

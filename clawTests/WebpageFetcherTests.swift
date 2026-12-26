@@ -1032,6 +1032,71 @@ extension WebpageFetcherTests {
         XCTAssertEqual(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(prefix) }.count, 10)
     }
 
+    private static let partialFeedHTML = """
+    <ol class='stories'>
+      <li class='story' data-shortid='good'><h2 class='link'><a class='u-url' href='/s/good'>Good</a></h2></li>
+      <li class='story' data-shortid='broken'>Changed title markup</li>
+    </ol>
+    """
+
+    @MainActor
+    func testCancelledFeedLoadsLeaveTheFeedReadyToRetry() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let loader = LobstersPageLoader(
+            session: session, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0)
+        )
+        let tags = ["cancellation"]
+        defer {
+            WebpageURLProtocol.requestHandler = nil
+            session.invalidateAndCancel()
+            TagStoryFetcher.cachedStories[tags] = nil
+        }
+        let fetchers: [GenericArrayFetcher<NewestStory>] = [
+            HottestFetcher(pageLoader: loader), NewestFetcher(pageLoader: loader),
+            TagStoryFetcher(tags: tags, pageLoader: loader)
+        ]
+        for fetcher in fetchers {
+            // Leaving a tab before the request starts cancels the throttle wait.
+            let task = Task { @MainActor in try await fetcher.loadIfEmpty() }
+            task.cancel()
+            await assertCancelled(task)
+            XCTAssertFalse(fetcher.isLoading)
+            XCTAssertTrue(fetcher.hasRequestedContent)
+            XCTAssertFalse(fetcher.hasLoadedContent)
+            XCTAssertFalse(fetcher.hasAttemptedLoad)
+            XCTAssertFalse(fetcher.loadFailed)
+
+            // A request already handed to URLSession reports a different error.
+            WebpageURLProtocol.requestHandler = { _ in throw URLError(.cancelled) }
+            await assertCancelled(Task { try await fetcher.loadIfEmpty() })
+            XCTAssertFalse(fetcher.hasAttemptedLoad)
+            XCTAssertFalse(fetcher.loadFailed)
+
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (response, Data(Self.partialFeedHTML.utf8))
+            }
+            try await fetcher.loadIfEmpty()
+            XCTAssertTrue(fetcher.hasAttemptedLoad)
+            XCTAssertEqual(fetcher.items.map(\.short_id), ["good"])
+
+            WebpageURLProtocol.requestHandler = { _ in throw URLError(.cancelled) }
+            await assertCancelled(Task { try await fetcher.reload() })
+            XCTAssertFalse(fetcher.isReloading)
+            XCTAssertFalse(fetcher.loadFailed)
+            await assertCancelled(Task { try await fetcher.more(fetcher.items.last) })
+            XCTAssertFalse(fetcher.isLoadingMore)
+            XCTAssertFalse(fetcher.loadFailed)
+            XCTAssertEqual(fetcher.items.map(\.short_id), ["good"])
+            XCTAssertEqual(fetcher.page, 2)
+            XCTAssertEqual(fetcher.skippedStoryCount, 1)
+        }
+    }
+
     @MainActor
     func testFeedPartialResultsPaginationAndRecovery() async throws {
         let config = URLSessionConfiguration.ephemeral
@@ -1048,12 +1113,7 @@ extension WebpageFetcherTests {
             TagStoryFetcher.cachedStories.removeAll()
         }
         for fetcher in fetchers {
-            var responseHTML = """
-            <ol class='stories'>
-              <li class='story' data-shortid='good'><h2 class='link'><a class='u-url' href='/s/good'>Good</a></h2></li>
-              <li class='story' data-shortid='broken'>Changed title markup</li>
-            </ol>
-            """
+            var responseHTML = Self.partialFeedHTML
             var requestedPaths: [String] = []
             WebpageURLProtocol.requestHandler = { request in
                 let url = try XCTUnwrap(request.url)
@@ -1068,9 +1128,9 @@ extension WebpageFetcherTests {
             XCTAssertEqual(fetcher.page, 2)
             responseHTML = "<html><h1>Temporary server error</h1></html>"
             do {
-                try await fetcher.load()
+                try await fetcher.reload()
                 XCTFail("An unexpected page must fail, even with HTTP 200")
-            } catch {}
+            } catch StoryListHTMLParserError.missingStories {}
             XCTAssertTrue(fetcher.loadFailed)
             XCTAssertEqual(fetcher.items.map(\.short_id), ["good"])
             XCTAssertEqual(fetcher.items.first?.swipeState.requestStartedAt, initialRequestTime,

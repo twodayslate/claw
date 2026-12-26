@@ -62,6 +62,8 @@ struct SelectTagsView: View {
         .task {
             do {
                 try await self.fetcher.loadIfEmpty()
+            } catch is CancellationError {
+                return
             } catch {
                 self.error = error
             }
@@ -69,6 +71,8 @@ struct SelectTagsView: View {
         .refreshable {
             do {
                 try await fetcher.load()
+            } catch is CancellationError {
+                return
             } catch {
                 self.error = error
             }

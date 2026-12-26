@@ -43,11 +43,7 @@ class NewestFetcher: GenericArrayFetcher<NewestStory> {
                 pageURL: loadedPage.response.url ?? url
             )
         } catch {
-            guard isCurrentContentGeneration(generation) else {
-                return
-            }
-            loadFailed = true
-            throw error
+            return try handleStoryPageError(error, generation: generation)
         }
         guard isCurrentContentGeneration(generation) else {
             return
@@ -77,11 +73,7 @@ class NewestFetcher: GenericArrayFetcher<NewestStory> {
                 pageURL: loadedPage.response.url ?? url
             )
         } catch {
-            guard isCurrentContentGeneration(generation) else {
-                return
-            }
-            loadFailed = true
-            throw error
+            return try handleStoryPageError(error, generation: generation)
         }
         guard isCurrentContentGeneration(generation) else {
             return

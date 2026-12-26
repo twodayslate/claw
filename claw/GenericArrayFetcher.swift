@@ -98,9 +98,21 @@ class GenericArrayFetcher<T: Hashable & Codable>: ObservableObject {
     }
 }
 
-// Keep successful feed publication consistent across Hottest, Newest, and Tags.
+// Keep feed publication consistent across Hottest, Newest, and Tags.
 // Callers validate their request generation before applying a page.
 extension GenericArrayFetcher where T == NewestStory {
+    func handleStoryPageError(_ error: Error, generation: UInt) throws {
+        guard isCurrentContentGeneration(generation) else { return }
+        if error is CancellationError {
+            // A cancelled first request hasn't established an empty feed.
+            // Keep any earlier result or failure until a real refresh finishes.
+            if !hasLoadedContent && !loadFailed { hasAttemptedLoad = false }
+        } else {
+            loadFailed = true
+        }
+        throw error
+    }
+
     func replaceStoryPage(_ result: ParsedStoryList) {
         hasLoadedContent = true
         hasMorePages = !result.stories.isEmpty
