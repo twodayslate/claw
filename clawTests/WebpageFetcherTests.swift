@@ -85,24 +85,32 @@ final class WebpageFetcherTests: XCTestCase {
             forResource: "pro", withExtension: "storekit", subdirectory: "Fixtures"
         ))
         let storeKit = try SKTestSession(contentsOf: configuration)
+        storeKit.resetToDefaultState()
         storeKit.disableDialogs = true
         storeKit.clearTransactions()
         defer { storeKit.clearTransactions() }
         let productID = "claw.cosmetics.yearly.renew"
-        try await storeKit.buyProduct(identifier: productID)
-        try await AppStore.sync()
+        let purchase = try await storeKit.buyProduct(identifier: productID)
+        await purchase.finish()
 
-        // StoreKit publishes the transaction asynchronously after buyProduct.
-        var purchaseIsAvailable = false
-        for _ in 0..<100 where !purchaseIsAvailable {
-            for await result in Transaction.currentEntitlements {
-                if case .verified(let transaction) = result, transaction.productID == productID {
-                    purchaseIsAvailable = true
+        // Wait for StoreKit's actual entitlement publication instead of invoking
+        // the restore flow immediately after a fresh simulator's first purchase.
+        func waitForEntitlement(_ expected: Bool) async throws {
+            for _ in 0..<100 {
+                var available = false
+                for await result in Transaction.currentEntitlements {
+                    if case .verified(let transaction) = result, transaction.productID == productID {
+                        available = true
+                    }
                 }
+                if available == expected { return }
+                try await Task.sleep(for: .milliseconds(100))
             }
-            if !purchaseIsAvailable { try await Task.sleep(for: .milliseconds(20)) }
+            throw NSError(domain: "clawTests.StoreKit", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "StoreKit did not publish the expected entitlement state: \(expected)"
+            ])
         }
-        XCTAssertTrue(purchaseIsAvailable)
+        try await waitForEntitlement(true)
         let connectivity = ConnectivityRecovery(monitor: nil)
         var catalogRequested = false
         var catalogUnavailable = true
@@ -138,6 +146,9 @@ final class WebpageFetcherTests: XCTestCase {
 
         try storeKit.expireSubscription(productIdentifier: productID)
         try await AppStore.sync()
+        // Expiration is published asynchronously. Reconnect only after StoreKit
+        // reflects it, so recovery cannot race an older entitlement snapshot.
+        try await waitForEntitlement(false)
         connectivity.update(isConnected: false)
         connectivity.update(isConnected: true)
         for _ in 0..<100 where model.owned {

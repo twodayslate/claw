@@ -474,16 +474,19 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 20))
         // Profile metadata inserts content above the stories when its request completes.
         XCTAssertTrue(app.staticTexts["user-profile-name"].waitForExistence(timeout: 30))
-        let title = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+        let title = app.descendants(matching: .any).matching(identifier: "story-row-\(storyID)")
             .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
-        for _ in 0..<12 where !title.isHittable { app.scrollViews.firstMatch.swipeUp() }
-        XCTAssertTrue(title.isHittable)
-        let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+        let profileScroll = app.scrollViews["user-profile-scroll"]
+        let row = app.descendants(matching: .any).matching(identifier: "story-row-\(storyID)")
         let swipe = app.buttons["swipe-vote"]
         func revealVote() {
+            // Changing activity recreates the lazy rows and can restore a different
+            // scroll offset. Resolve the current accessibility element before dragging.
+            scrollToStory(title, in: app, scrollView: profileScroll)
             // A short title can make a text-relative drag too short to reveal the row action.
             swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
             XCTAssertTrue(swipe.waitForExistence(timeout: 5))
+            XCTAssertTrue(swipe.isHittable)
         }
         func assertVote(upvoted: Bool, score: Int) {
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
@@ -504,7 +507,10 @@ class clawUITests: XCTestCase {
         // Recreate the rows to verify the profile model owns the confirmed state.
         let activity = app.segmentedControls["user-activity-picker"]
         activity.buttons["Comments"].tap()
+        XCTAssertTrue(activity.buttons["Comments"].isSelected)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
         activity.buttons["Stories"].tap()
+        XCTAssertTrue(activity.buttons["Stories"].isSelected)
         revealVote()
         assertVote(upvoted: !initialUpvoted, score: changedScore)
         swipe.tap()
@@ -610,7 +616,7 @@ class clawUITests: XCTestCase {
             }
             signInToLocalLobstersIfNeeded(app)
             selectTab("Hottest", in: app)
-            let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            let row = app.descendants(matching: .any).matching(identifier: "story-row-\(storyID)")
                 .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
             scrollToStory(row, in: app)
             let comments = app.buttons.matching(identifier: "story-row-\(storyID)")
@@ -645,10 +651,10 @@ class clawUITests: XCTestCase {
             func revealVote() {
                 // Reopen if the presentation captured a disabled in-flight action.
                 for _ in 0..<10 {
+                    scrollToStory(row, in: app)
                     swipeGesturePreview(row, from: 0.1, to: 0.6, in: app)
-                    XCTAssertTrue(swipe.waitForExistence(timeout: 5))
-                    if swipe.isEnabled { return }
-                    app.navigationBars.firstMatch.tap()
+                    if swipe.waitForExistence(timeout: 3), swipe.isHittable && swipe.isEnabled { return }
+                    if swipe.exists { app.navigationBars.firstMatch.tap() }
                 }
                 XCTAssertTrue(swipe.isEnabled)
             }
@@ -904,7 +910,8 @@ class clawUITests: XCTestCase {
         return try response.value()
     }
 
-    func testStorySaveConfirmationYieldsToFreshStateAfterRefreshFailure() throws {
+    @MainActor
+    func testStorySaveConfirmationYieldsToFreshStateAfterRefreshFailure() async throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         let original = try storyActionState()
         let originalVote = try feedSwipeVoteFixture(blocked: false)
@@ -962,10 +969,10 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(try storyActionState().saved)
         app.staticTexts["No comments"].tap()
 
-        refresh()
-        let failure = app.alerts["Error!"]
-        XCTAssertTrue(failure.waitForExistence(timeout: 20), "The local fixture must fail the native refresh")
-        failure.buttons["Okay"].tap()
+        // Saving triggers a real native background refresh. Observe its failed
+        // request on the server instead of coupling this state regression to
+        // UIKit's refresh-control/error-alert animation synchronization.
+        try await waitForFailedStoryActionRefresh()
         reveal()
         XCTAssertEqual(save.label, "Unsave", "A failed refresh must preserve the completed Save")
         app.staticTexts["No comments"].tap()
@@ -1075,6 +1082,19 @@ class clawUITests: XCTestCase {
             completed.fulfill()
         }.resume()
         wait(for: [completed], timeout: 10)
+    }
+
+    private func waitForFailedStoryActionRefresh() async throws {
+        struct Observation: Decodable { let failed: Bool }
+        let url = try XCTUnwrap(URL(string: "/_claw_test/story_action_snapshot", relativeTo: localBaseURL()))
+        let request = URLRequest(url: url, timeoutInterval: 5)
+        for _ in 0..<50 {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            if try JSONDecoder().decode(Observation.self, from: data).failed { return }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTFail("The local fixture did not receive a failing native story refresh")
     }
 
     func testStorySwipeShareAndAccountActions() throws {
@@ -1202,11 +1222,31 @@ class clawUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Copy'")).firstMatch
     }
 
-    private func scrollToStory(_ story: XCUIElement, in app: XCUIApplication) {
-        // Shared fixtures can be below the first screen or on a later page.
+    private func scrollToStory(_ story: XCUIElement, in app: XCUIApplication,
+                               scrollView: XCUIElement? = nil) {
+        let scroll = scrollView ?? app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        // A hittable title can still sit behind the floating tab bar or at the
+        // edge of a lazy row. Keep gesture targets in the middle of the viewport.
+        var previousFrame: CGRect?
         for _ in 0..<20 {
-            if story.exists && story.isHittable { return }
-            app.swipeUp()
+            let viewport = scroll.frame.intersection(app.frame)
+            let safeTop = viewport.minY + viewport.height * 0.2
+            let safeBottom = viewport.minY + viewport.height * 0.65
+            var scrollDown = false
+            if story.exists {
+                let frame = story.frame
+                if story.isHittable && frame.midY >= safeTop && frame.midY <= safeBottom { return }
+                // The final row cannot be centered when there is no content
+                // below it. Do not keep swiping at an already-reached boundary.
+                if story.isHittable, let previousFrame,
+                   abs(frame.midY - previousFrame.midY) < 4 { return }
+                previousFrame = frame
+                scrollDown = frame.midY < safeTop
+            }
+            scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: scrollDown ? 0.35 : 0.7))
+                .press(forDuration: 0.1, thenDragTo: scroll.coordinate(
+                    withNormalizedOffset: CGVector(dx: 0.5, dy: scrollDown ? 0.65 : 0.4)))
         }
         XCTAssertTrue(story.isHittable, app.debugDescription)
     }

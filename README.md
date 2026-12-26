@@ -208,7 +208,9 @@ optimistic updates and responses begun before a completed action.
 
 `testStorySaveConfirmationYieldsToFreshStateAfterRefreshFailure` fails native
 story reads through the local fixture's `/_claw_test/story_action_snapshot`
-control while a real WebKit Save succeeds. Another client then unsaves the story.
+control while a real WebKit Save succeeds. It waits for that control's GET response
+to confirm a failed background refresh before checking that Unsave is preserved.
+Another client then unsaves the story.
 After recovery, a successful refresh must show Save even though the native saved
 field is unchanged from its original value. Account-state snapshots record when
 their request started, so newer successful reads supersede confirmations while
@@ -290,6 +292,11 @@ from a release archive verified against its pinned SHA-256 checksum. The
 [SimSlim profile](.ci/simslim-ci.json) keeps StoreKit, web, account, and sharing
 services available. Tests run serially on that simulator, so the job does not run
 a watcher across other simulators on the host. Simulator images are not cached.
+The unit-test bundle configures local StoreKit before the app initializes its shared
+store, preventing a fresh test host from caching the Sandbox environment. Entitlement
+tests wait for verified purchase and expiration publication before checking recovery.
+Retries repeat only failed tests, up to three attempts. The test step has a shorter
+timeout than its job so failures and cancellations can retain diagnostics and clean up.
 
 #### Comment depth and link regression tests
 

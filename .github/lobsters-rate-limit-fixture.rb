@@ -83,8 +83,14 @@ class ClawRateLimitFixture
     # Hold native saved/hidden fields stale, or fail native reads outright.
     # Real WebKit actions continue normally, isolating confirmation reconciliation.
     snapshot_path = Rails.root.join("tmp/claw-story-action-snapshot")
+    snapshot_failure_path = Rails.root.join("tmp/claw-story-action-snapshot-failed")
     if env["PATH_INFO"] == "/_claw_test/story_action_snapshot"
+      if env["REQUEST_METHOD"] == "GET"
+        failed = File.exist?(snapshot_failure_path)
+        return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(failed: failed)]]
+      end
       return [405, {}, []] unless env["REQUEST_METHOD"] == "POST"
+      File.delete(snapshot_failure_path) if File.exist?(snapshot_failure_path)
       params = Rack::Request.new(env).params
       if params["held"] == "true"
         snapshot = Rails.application.executor.wrap do
@@ -109,6 +115,7 @@ class ClawRateLimitFixture
       end
       if snapshot && env["PATH_INFO"].start_with?("/s/#{snapshot.fetch("short_id")}")
         if snapshot["fail_requests"]
+          File.write(snapshot_failure_path, snapshot.fetch("short_id"))
           return [503, {"content-type" => "text/plain", "cache-control" => "no-store"}, ["Local story refresh failure fixture"]]
         end
         status, headers, body = @app.call(env)
