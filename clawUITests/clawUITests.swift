@@ -906,6 +906,7 @@ class clawUITests: XCTestCase {
         let layout = app.segmentedControls["story-layout"]
         for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
         layout.buttons["Default"].tap()
+        scroll(app.collectionViews.firstMatch, untilHittable: app.buttons["lobsters-account-profile"])
         openSavedStories(in: app)
         let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
         let texts = app.staticTexts.matching(identifier: "story-row-\(storyID)")
