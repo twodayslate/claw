@@ -3,6 +3,7 @@
 //  clawTests
 //
 
+import Combine
 import XCTest
 import Security
 import WebKit
@@ -242,39 +243,44 @@ final class WebpageFetcherTests: XCTestCase {
         ]))
         try store.saveCookie(cookie, for: baseURL, username: "test")
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [WebpageURLProtocol.self]
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
         let network = URLSession(configuration: config)
-        let gate = DispatchSemaphore(value: 0)
         defer {
-            gate.signal()
-            WebpageURLProtocol.requestHandler = nil
+            PendingWebpageURLProtocol.onLoad = nil
             network.invalidateAndCancel()
         }
         let requestStarted = expectation(description: "Validation started before reconnect")
         let retried = expectation(description: "Validation retried after timeout")
-        var settingsRequests = 0
-        WebpageURLProtocol.requestHandler = { request in
-            if request.url?.path == "/settings" {
-                settingsRequests += 1
+        let recovered = expectation(description: "Reconnected validation finished installing the account")
+        let settingsRequests = StoryRequestCounter()
+        var pending: PendingWebpageURLProtocol?
+        PendingWebpageURLProtocol.onLoad = { request in
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.request.url?.host ?? ""))
+            if request.request.url?.path == "/settings" {
+                settingsRequests.increment()
                 // Exhaust the loader's three read-only attempts before the
                 // pending reconnect starts a new session validation.
-                if settingsRequests <= 3 {
-                    if settingsRequests == 1 {
+                if settingsRequests.count <= 3 {
+                    if settingsRequests.count == 1 {
+                        pending = request
                         requestStarted.fulfill()
-                        _ = gate.wait(timeout: .now() + 5)
+                    } else {
+                        request.fail(with: URLError(.timedOut))
                     }
-                    throw URLError(.timedOut)
+                    return
                 }
                 retried.fulfill()
             }
-            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
-                    Data("<html><body data-username='test'></body></html>".utf8))
+            request.respond(with: "<html><body data-username='test'></body></html>")
         }
         let loader = LobstersPageLoader(session: network, credentialStore: store,
             storedCredentialPolicy: .always, throttle: LobstersRequestThrottle(minimumInterval: 0))
         let connectivity = ConnectivityRecovery(monitor: nil)
         let dataStore = WKWebsiteDataStore.nonPersistent()
         let avatarLoader = LobstersAvatarLoader(pageLoader: loader)
+        // Resolve the absent avatar before recovery, so teardown cannot race
+        // the deferred profile read at the end of session validation.
+        _ = try await avatarLoader.avatar(for: "test")
         let session = LobstersSession(credentialStore: store, pageLoader: loader,
             webClient: LobstersWebViewClient(dataStore: dataStore),
             storyWebClient: LobstersWebViewClient(dataStore: dataStore),
@@ -282,22 +288,27 @@ final class WebpageFetcherTests: XCTestCase {
             contentRefresher: LobstersContentRefresher(refreshLiveContent: {}),
             coordinator: LobstersSessionCoordinator(), connectivity: connectivity)
         session.setEntitlementAvailable(true)
+        defer { session.setEntitlementAvailable(false) }
+        let recovery = session.$errorMessage.sink { error in
+            if error == nil, settingsRequests.count == 4, session.isAuthenticated {
+                recovered.fulfill()
+            }
+        }
+        defer { recovery.cancel() }
         let startup = Task { await session.start() }
-        await fulfillment(of: [requestStarted], timeout: 5)
+        defer { startup.cancel() }
+        await fulfillment(of: [requestStarted], timeout: 15)
         connectivity.update(isConnected: false)
         connectivity.update(isConnected: true)
         connectivity.update(isConnected: true)
-        gate.signal()
+        try XCTUnwrap(pending).fail(with: URLError(.timedOut))
         await startup.value
-        await fulfillment(of: [retried], timeout: 5)
-        for _ in 0..<100 where session.errorMessage != nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        // Cookie installation uses WebKit's other process. Wait for the
+        // published recovery instead of assuming it finishes within five seconds.
+        await fulfillment(of: [retried, recovered], timeout: 15)
         XCTAssertEqual(session.state, .signedIn(username: "test"))
         XCTAssertNil(session.errorMessage)
-        // Drain the deferred avatar request before invalidating the URLSession.
-        _ = try await avatarLoader.avatar(for: "test")
-        XCTAssertEqual(settingsRequests, 4, "Repeated reachable updates must not cause a request storm")
+        XCTAssertEqual(settingsRequests.count, 4, "Repeated reachable updates must not cause a request storm")
         XCTAssertEqual(try store.loadCookie(for: baseURL)?.username, "test")
     }
 
@@ -764,6 +775,10 @@ private final class PendingWebpageURLProtocol: URLProtocol {
         Self.onLoad?(self)
     }
     override func stopLoading() {}
+
+    func fail(with error: Error) {
+        client?.urlProtocol(self, didFailWithError: error)
+    }
 
     func respond(with html: String) {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200,
@@ -1885,30 +1900,50 @@ extension WebpageFetcherTests {
 
     @MainActor
     func testCancelledCachedStoryAppearanceRetriesUntilLoaded() async throws {
-        try await withQueuedStoryFetcher { fetcher, requests in
-            let url = APIConfiguration.shared.storyURL(shortId: "cancel")
-            let html = "<ol class='stories'><li class='story' data-shortid='cancel'><h2 class='link'><a class='u-url' href='/s/cancel'>Cached title</a></h2></li></ol><ol class='comments'></ol>"
-            StoryFetcher.cachedStories = [try await StoryHTMLParser.parseOffMain(html, pageURL: url)]
-
-            let appearance = Task { try await fetcher.loadIfEmpty() }
-            defer { appearance.cancel() }
-            try await assertEventually("Cached title", isLoadedBy: fetcher)
-            appearance.cancel()
-            await assertCancelled(appearance)
-            try await Task.sleep(for: .milliseconds(600))
-            XCTAssertEqual(requests.count, 0, "Leaving must cancel the queued request")
-            XCTAssertEqual(fetcher.story?.title, "Cached title", "Keep provisional content readable")
-
-            try await fetcher.loadIfEmpty()
-            XCTAssertEqual(requests.count, 1, "Returning must retry the unfinished initial load")
-            XCTAssertEqual(fetcher.story?.title, "Cancel")
-            try await fetcher.loadIfEmpty()
-            XCTAssertEqual(requests.count, 1, "A completed load must still be reused")
-
-            StoryFetcher.invalidateLiveContent()
-            try await fetcher.loadIfEmpty()
-            XCTAssertEqual(requests.count, 2, "Invalidation must clear the completed-load state")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer {
+            PendingWebpageURLProtocol.onLoad = nil
+            network.invalidateAndCancel()
+            StoryFetcher.cachedStories.removeAll()
         }
+        let fetcher = StoryFetcher("cancel", webpageFetcher: WebpageFetcher(
+            session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0)))
+        let url = APIConfiguration.shared.storyURL(shortId: "cancel")
+        let html = "<ol class='stories'><li class='story' data-shortid='cancel'><h2 class='link'><a class='u-url' href='/s/cancel'>Cached title</a></h2></li></ol><ol class='comments'></ol>"
+        StoryFetcher.cachedStories = [try await StoryHTMLParser.parseOffMain(html, pageURL: url)]
+        let started = expectation(description: "Refresh of provisional cached story started")
+        let requests = StoryRequestCounter()
+        PendingWebpageURLProtocol.onLoad = { request in
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.request.url?.host ?? ""))
+            requests.increment()
+            if requests.count == 1 {
+                started.fulfill()
+            } else {
+                request.respond(with: html.replacingOccurrences(of: "Cached title", with: "Cancel"))
+            }
+        }
+
+        let appearance = Task { try await fetcher.loadIfEmpty() }
+        defer { appearance.cancel() }
+        await fulfillment(of: [started], timeout: 5)
+        XCTAssertEqual(fetcher.story?.title, "Cached title")
+        appearance.cancel()
+        await assertCancelled(appearance)
+        XCTAssertEqual(requests.count, 1, "Leaving must not start another request")
+        XCTAssertEqual(fetcher.story?.title, "Cached title", "Keep provisional content readable")
+
+        try await fetcher.loadIfEmpty()
+        XCTAssertEqual(requests.count, 2, "Returning must retry the unfinished initial load")
+        XCTAssertEqual(fetcher.story?.title, "Cancel")
+        try await fetcher.loadIfEmpty()
+        XCTAssertEqual(requests.count, 2, "A completed load must still be reused")
+
+        StoryFetcher.invalidateLiveContent()
+        try await fetcher.loadIfEmpty()
+        XCTAssertEqual(requests.count, 3, "Invalidation must clear the completed-load state")
     }
 
     @MainActor
