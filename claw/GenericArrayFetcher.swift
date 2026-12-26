@@ -61,9 +61,19 @@ class GenericArrayFetcher<T: Hashable & Codable>: ObservableObject {
     func loadIfEmpty() async throws {
         // Provisional cached rows do not complete the initial page load or
         // establish a pagination cursor. Retry until that load succeeds.
-        if !hasLoadedContent {
-            try await self.load()
+        guard !hasLoadedContent else { return }
+        if isLoading {
+            // A tab can reappear before its cancelled task clears isLoading.
+            // A different waiting appearance may start the retry before we resume.
+            let generation = contentGeneration
+            for await _ in $isLoading.filter({ !$0 }).values {
+                if !isLoading || !isCurrentContentGeneration(generation) { break }
+            }
+            try Task.checkCancellation()
+            // Only an interrupted first load resets hasAttemptedLoad.
+            guard isCurrentContentGeneration(generation), !hasAttemptedLoad else { return }
         }
+        try await load()
     }
     
     func reload() async throws {

@@ -1040,6 +1040,87 @@ extension WebpageFetcherTests {
     """
 
     @MainActor
+    func testReturningToFeedBeforeCancellationFinishesRetriesOnce() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let loader = LobstersPageLoader(session: session, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let tags = ["rapid-return"]
+        defer {
+            PendingWebpageURLProtocol.onLoad = nil
+            session.invalidateAndCancel()
+            TagStoryFetcher.cachedStories[tags] = nil
+        }
+        let fetchers: [GenericArrayFetcher<NewestStory>] = [
+            HottestFetcher(pageLoader: loader), NewestFetcher(pageLoader: loader),
+            TagStoryFetcher(tags: tags, pageLoader: loader)
+        ]
+        for fetcher in fetchers {
+            let started = expectation(description: "Initial feed request started")
+            let requests = StoryRequestCounter()
+            PendingWebpageURLProtocol.onLoad = { request in
+                XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.request.url?.host ?? ""))
+                requests.increment()
+                if requests.count == 1 {
+                    started.fulfill()
+                } else {
+                    request.respond(with: Self.partialFeedHTML)
+                }
+            }
+            let first = Task { try await fetcher.loadIfEmpty() }
+            await fulfillment(of: [started], timeout: 5)
+            first.cancel()
+            // Reappear on the main actor before the cancelled load can run its defer.
+            XCTAssertTrue(fetcher.isLoading)
+            try await fetcher.loadIfEmpty()
+            await assertCancelled(first)
+            XCTAssertEqual(requests.count, 2)
+            XCTAssertEqual(fetcher.items.map(\.short_id), ["good"])
+            XCTAssertFalse(fetcher.isLoading)
+            XCTAssertFalse(fetcher.loadFailed)
+        }
+    }
+
+    @MainActor
+    func testOverlappingFeedAppearancesDoNotRetrySuccessOrFailure() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { PendingWebpageURLProtocol.onLoad = nil; session.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: session, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        for shouldFail in [false, true] {
+            let fetcher = HottestFetcher(pageLoader: loader)
+            let started = expectation(description: "Initial feed request started")
+            var pending: PendingWebpageURLProtocol?
+            PendingWebpageURLProtocol.onLoad = { request in
+                pending = request
+                started.fulfill()
+            }
+            let first = Task { try await fetcher.loadIfEmpty() }
+            await fulfillment(of: [started], timeout: 5)
+            let request = try XCTUnwrap(pending)
+            PendingWebpageURLProtocol.onLoad = { request in
+                XCTFail("A second appearance must reuse the first request")
+                request.respond(with: Self.partialFeedHTML)
+            }
+            Task { @MainActor in
+                request.respond(with: shouldFail ? "<html>Error</html>" : Self.partialFeedHTML)
+            }
+            try await fetcher.loadIfEmpty()
+            do {
+                try await first.value
+                XCTAssertFalse(shouldFail)
+            } catch StoryListHTMLParserError.missingStories {
+                XCTAssertTrue(shouldFail)
+            }
+            XCTAssertEqual(fetcher.loadFailed, shouldFail)
+            XCTAssertEqual(fetcher.hasLoadedContent, !shouldFail)
+        }
+    }
+
+    @MainActor
     func testCancelledFeedLoadsLeaveTheFeedReadyToRetry() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WebpageURLProtocol.self]
