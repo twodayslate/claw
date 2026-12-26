@@ -31,6 +31,8 @@ struct HottestView: View {
                             StoryListCellView(story: story).id(story.id).task {
                                 do {
                                     try await self.hottest.more(story)
+                                } catch is CancellationError {
+                                    return
                                 } catch {
                                     print("error", error)
                                 }
@@ -71,6 +73,8 @@ struct HottestView: View {
                 }
                 do {
                     try await hottest.loadIfEmpty()
+                } catch is CancellationError {
+                    return
                 } catch {
                     if observableSheet.sheet == nil {
                         self.error = error
@@ -81,6 +85,8 @@ struct HottestView: View {
                 await Task {
                     do {
                         try await self.hottest.reload()
+                    } catch is CancellationError {
+                        return
                     } catch {
                         self.error = error
                     }

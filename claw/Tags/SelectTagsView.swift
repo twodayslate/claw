@@ -62,6 +62,8 @@ struct SelectTagsView: View {
         .task {
             do {
                 try await self.fetcher.loadIfEmpty()
+            } catch is CancellationError {
+                return
             } catch {
                 self.error = error
             }
@@ -69,6 +71,8 @@ struct SelectTagsView: View {
         .refreshable {
             do {
                 try await fetcher.load()
+            } catch is CancellationError {
+                return
             } catch {
                 self.error = error
             }
@@ -100,12 +104,17 @@ struct SelectTagsView: View {
     
     @ViewBuilder
     var tagCount: some View {
-        Text("\(fetcher.tags.count) Tags")
-            .font(style: .footnote)
-            .foregroundColor(.gray)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .listSectionSeparator(.hidden)
-
+        Group {
+            if fetcher.needsRetry {
+                Text("Unable to load tags. Pull to refresh to try again.")
+            } else {
+                Text("\(fetcher.tags.count) Tags")
+            }
+        }
+        .font(style: .footnote)
+        .foregroundColor(.gray)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .listSectionSeparator(.hidden)
     }
 
     @ViewBuilder

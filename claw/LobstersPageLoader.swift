@@ -176,12 +176,14 @@ enum LobstersStoredCredentialPolicy: Sendable {
 final class LobstersPageLoader: @unchecked Sendable {
     static let shared = LobstersPageLoader()
 
-    static func shouldRetryReadOnlyRequest(after error: Error) -> Bool {
-        if error is CancellationError || error is LobstersPageLoaderError {
-            return false
-        }
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
         let error = error as NSError
-        return error.domain != NSURLErrorDomain || error.code != NSURLErrorCancelled
+        return error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
+    }
+
+    static func shouldRetryReadOnlyRequest(after error: Error) -> Bool {
+        !(error is LobstersPageLoaderError) && !isCancellation(error)
     }
 
     private let session: URLSession
@@ -271,9 +273,7 @@ final class LobstersPageLoader: @unchecked Sendable {
                 }
                 return result
             } catch {
-                let requestError = error as NSError
-                if Task.isCancelled || (requestError.domain == NSURLErrorDomain
-                    && requestError.code == NSURLErrorCancelled) {
+                if Task.isCancelled || Self.isCancellation(error) {
                     throw CancellationError()
                 }
                 let method = request.httpMethod?.uppercased() ?? "GET"

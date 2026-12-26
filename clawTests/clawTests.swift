@@ -1110,6 +1110,13 @@ class clawTests: XCTestCase {
 
     @MainActor
     func testRetainedWebViewIgnoresSupersededNavigationErrors() {
+        XCTAssertFalse(LobstersWebViewClient.shouldReportNavigationError(CancellationError()))
+        XCTAssertFalse(LobstersWebViewClient.shouldReportNavigationError(
+            NSError(domain: "WebKitErrorDomain", code: 102)
+        ))
+        XCTAssertTrue(LobstersWebViewClient.shouldReportNavigationError(
+            NSError(domain: "WebKitErrorDomain", code: 101)
+        ))
         XCTAssertFalse(
             LobstersWebViewClient.shouldReportNavigationError(
                 URLError(.cancelled)

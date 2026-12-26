@@ -301,6 +301,12 @@ GitHub's old release tags do not track current App Store builds. Each matrix leg
 uses its own disposable server and retains separate failure diagnostics. Both
 legs must pass before a scheduled revision combination is cached as successful.
 Push/PR checks run development only and cannot satisfy the combined nightly cache.
+The integration suite runs on GitHub's hosted `xcode-27` Macs. Each job
+installs the Ruby version and gems pinned by the selected Lobsters commit,
+prepares fresh SQLite databases, and starts Puma on an unused loopback port.
+The simulator and the server share that job. Developers can continue to use
+the Docker setup above for local testing.
+
 CI uses one Puma process and request thread because Lobsters development mode
 rewrites generated inline templates on disk; concurrent writers can truncate them.
 

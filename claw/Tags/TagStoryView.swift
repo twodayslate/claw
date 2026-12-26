@@ -46,6 +46,8 @@ struct TagStoryView: View {
                             StoryListCellView(story: story).id(story.id).task {
                                 do {
                                     try await self.stories.more(story)
+                                } catch is CancellationError {
+                                    return
                                 } catch {
                                     print("error", error)
                                 }
@@ -67,6 +69,8 @@ struct TagStoryView: View {
                 .task {
                     do {
                         try await self.stories.loadIfEmpty()
+                    } catch is CancellationError {
+                        return
                     } catch {
                         self.error = error
                     }
@@ -74,6 +78,8 @@ struct TagStoryView: View {
                 .task {
                     do {
                         try await self.tags.loadIfEmpty()
+                    } catch is CancellationError {
+                        return
                     } catch {
                         self.error = error
                     }
@@ -99,6 +105,8 @@ struct TagStoryView: View {
                 await Task {
                     do {
                         try await stories.reload()
+                    } catch is CancellationError {
+                        return
                     } catch {
                         self.error = error
                     }
