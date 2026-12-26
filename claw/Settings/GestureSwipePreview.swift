@@ -11,7 +11,8 @@ struct GestureSwipePreview: View {
     }
 
     var body: some View {
-        SettingsPreviewCard {
+        // Match the Form row's clipping shape so its mask cannot crop the border.
+        SettingsPreviewCard(shape: ContainerRelativeShape()) {
             if scope == .stories {
                 SettingsStoryPreviewRow(story: SettingsPreviewSamples.stories[0],
                     identifier: "gesture-preview-story")
