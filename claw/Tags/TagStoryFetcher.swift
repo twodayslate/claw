@@ -84,7 +84,7 @@ class TagStoryFetcher: GenericArrayFetcher<NewestStory> {
         let url = APIConfiguration.shared.tagStoryWebpageURL(tags: self.tags, page: 1)
         let page: LoadedLobstersPage
         do {
-            page = try await loadFirstStoryPage(url, using: pageLoader, generation: generation)
+            page = try await loadStoryPage(url, using: pageLoader, generation: generation)
         } catch LobstersPageLoaderError.unsuccessfulStatusCode(404) {
             guard isCurrentContentGeneration(generation) else {
                 return
@@ -124,35 +124,12 @@ class TagStoryFetcher: GenericArrayFetcher<NewestStory> {
     }
 
     override func more(_ story: NewestStory? = nil) async throws {
-        guard let story, self.items.last?.id == story.id, hasMorePages, !isLoading, !isLoadingMore else {
-            return
-        }
-        let generation = captureContentGeneration()
-        isLoadingMore = true
-        defer {
-            if isCurrentContentGeneration(generation) {
-                isLoadingMore = false
-            }
-        }
-
-        let url = APIConfiguration.shared.tagStoryWebpageURL(tags: self.tags, page: self.page)
-        let requestStartedAt = Date()
-        let stories: ParsedStoryList
-        do {
-            let page = try await pageLoader.load(url)
-            stories = try await StoryListHTMLParser.parseOffMain(
-                page.html,
-                pageURL: page.response.url ?? url
+        try await loadNextStoryPage(after: story, using: pageLoader, urlForPage: {
+            APIConfiguration.shared.tagStoryWebpageURL(tags: tags, page: $0)
+        }, onAppend: {
+            TagStoryFetcher.cachedStories[tags] = ParsedStoryList(
+                stories: items, skippedStoryCount: skippedStoryCount
             )
-        } catch {
-            return try handleStoryPageError(error, generation: generation)
-        }
-        guard isCurrentContentGeneration(generation) else {
-            return
-        }
-        appendStoryPage(stories.recordingRequestStarted(at: requestStartedAt))
-        TagStoryFetcher.cachedStories[self.tags] = ParsedStoryList(
-            stories: self.items, skippedStoryCount: self.skippedStoryCount
-        )
+        })
     }
 }

@@ -7,9 +7,15 @@ class GenericArrayFetcher<T: Hashable & Codable>: ObservableObject {
     @Published var items = [T]()
 
     @Published var isLoadingMore = false
+    private var paginationWasCancelled = false
     @Published var isReloading = false
     @Published var isLoading = false {
-        didSet { if isLoading { loadWasCancelled = false } }
+        didSet {
+            if isLoading {
+                loadWasCancelled = false
+                paginationWasCancelled = false
+            }
+        }
     }
     private var loadWasCancelled = false
     @Published var hasAttemptedLoad = false {
@@ -114,26 +120,66 @@ class GenericArrayFetcher<T: Hashable & Codable>: ObservableObject {
 // Keep feed publication consistent across Hottest, Newest, and Tags.
 // Callers validate their request generation before applying a page.
 extension GenericArrayFetcher where T == NewestStory {
-    func loadFirstStoryPage(_ url: URL, using loader: LobstersPageLoader,
-                            generation: UInt) async throws -> LoadedLobstersPage {
+    func loadStoryPage(_ url: URL, using loader: LobstersPageLoader,
+                       generation: UInt) async throws -> LoadedLobstersPage {
         do {
             return try await loader.load(url)
-        } catch is CancellationError where !Task.isCancelled && !hasLoadedContent
+        } catch is CancellationError where !Task.isCancelled && (!hasLoadedContent || isLoadingMore)
             && isCurrentContentGeneration(generation) {
-            // URLSession can cancel a request while the tab is still visible.
-            // Give the first page one more attempt through the normal throttle.
+            // A visible feed or last row won't get another appearance task.
+            // Retry one interrupted request through the normal throttle.
             return try await loader.load(url)
+        }
+    }
+
+    func loadNextStoryPage(after story: NewestStory?, using loader: LobstersPageLoader,
+                           urlForPage: (Int) -> URL, onAppend: () -> Void = {}) async throws {
+        guard let story, items.last?.id == story.id, hasMorePages, !isLoading else { return }
+        let generation = captureContentGeneration()
+        if isLoadingMore {
+            // A returning last row can overlap its previous task's cancellation.
+            // Only take over a cancelled request for the same row and cursor.
+            let requestedPage = page
+            for await _ in $isLoadingMore.filter({ !$0 }).values {
+                if !isLoadingMore || !isCurrentContentGeneration(generation) { break }
+            }
+            try Task.checkCancellation()
+            guard isCurrentContentGeneration(generation), paginationWasCancelled,
+                  !isLoading, hasMorePages, page == requestedPage, items.last?.id == story.id else { return }
+        }
+
+        paginationWasCancelled = false
+        isLoadingMore = true
+        defer {
+            if isCurrentContentGeneration(generation) { isLoadingMore = false }
+        }
+        let requestStartedAt = Date()
+        let url = urlForPage(page)
+        do {
+            let loadedPage = try await loadStoryPage(url, using: loader, generation: generation)
+            let stories = try await StoryListHTMLParser.parseOffMain(
+                loadedPage.html, pageURL: loadedPage.response.url ?? url
+            )
+            guard isCurrentContentGeneration(generation) else { return }
+            appendStoryPage(stories.recordingRequestStarted(at: requestStartedAt))
+            onAppend()
+        } catch {
+            try handleStoryPageError(error, generation: generation)
         }
     }
 
     func handleStoryPageError(_ error: Error, generation: UInt) throws {
         guard isCurrentContentGeneration(generation) else { return }
         if error is CancellationError {
-            if !hasLoadedContent && Task.isCancelled {
-                loadWasCancelled = true
-                if !loadFailed { hasAttemptedLoad = false }
-            } else if !hasLoadedContent {
-                // Even visible cached rows need a successful first page to paginate.
+            if Task.isCancelled {
+                if isLoadingMore {
+                    paginationWasCancelled = true
+                } else if !hasLoadedContent {
+                    loadWasCancelled = true
+                    if !loadFailed { hasAttemptedLoad = false }
+                }
+            } else if !hasLoadedContent || isLoadingMore {
+                // Both attempts failed while the feed was still visible.
                 loadFailed = true
             }
         } else {

@@ -1201,13 +1201,102 @@ extension WebpageFetcherTests {
             await assertCancelled(Task { try await fetcher.reload() })
             XCTAssertFalse(fetcher.isReloading)
             XCTAssertFalse(fetcher.loadFailed)
+            XCTAssertEqual(subsequent.count, 1, "A refresh of loaded stories should not retry")
+
+            // The last row stays visible, so a second interruption needs a warning.
             await assertCancelled(Task { try await fetcher.more(fetcher.items.last) })
-            XCTAssertEqual(subsequent.count, 2, "Refresh and pagination must not retry cancellation")
+            XCTAssertEqual(subsequent.count, 3, "Pagination gets exactly one retry")
             XCTAssertFalse(fetcher.isLoadingMore)
-            XCTAssertFalse(fetcher.loadFailed)
+            XCTAssertTrue(fetcher.loadFailed)
             XCTAssertEqual(fetcher.items.map(\.short_id), ["good"])
             XCTAssertEqual(fetcher.page, 2)
             XCTAssertEqual(fetcher.skippedStoryCount, 1)
+
+            let pagination = StoryRequestCounter()
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertTrue(url.path.hasSuffix("/page/2"))
+                pagination.increment()
+                if pagination.count == 1 { throw URLError(.cancelled) }
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (response, Data(Self.nextFeedHTML.utf8))
+            }
+            let last = fetcher.items.last
+            try await fetcher.more(last)
+            try await fetcher.more(last)
+            XCTAssertEqual(pagination.count, 2)
+            XCTAssertFalse(fetcher.loadFailed)
+            XCTAssertEqual(fetcher.items.map(\.short_id), ["good", "next"])
+            XCTAssertEqual(fetcher.page, 3)
+            XCTAssertEqual(fetcher.skippedStoryCount, 1)
+            if fetcher is TagStoryFetcher {
+                XCTAssertEqual(TagStoryFetcher.cachedStories[tags]?.stories.map(\.short_id), ["good", "next"])
+            }
+        }
+    }
+
+    private static let nextFeedHTML = """
+    <ol class='stories'>
+      <li class='story' data-shortid='next'><h2 class='link'><a class='u-url' href='/s/next'>Next</a></h2></li>
+    </ol>
+    """
+
+    @MainActor
+    func testReturningLastRowTakesOverCancelledPaginationOnly() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let loader = LobstersPageLoader(session: session, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let tags = ["return-to-pagination"]
+        defer {
+            PendingWebpageURLProtocol.onLoad = nil
+            session.invalidateAndCancel()
+            TagStoryFetcher.cachedStories[tags] = nil
+        }
+        for cancelled in [true, false] {
+            let fetchers: [GenericArrayFetcher<NewestStory>] = [
+                HottestFetcher(pageLoader: loader), NewestFetcher(pageLoader: loader),
+                TagStoryFetcher(tags: tags, pageLoader: loader)
+            ]
+            for fetcher in fetchers {
+                PendingWebpageURLProtocol.onLoad = { $0.respond(with: Self.partialFeedHTML) }
+                try await fetcher.loadIfEmpty()
+                let row = try XCTUnwrap(fetcher.items.last)
+                let started = expectation(description: "Page two started")
+                let requests = StoryRequestCounter()
+                var pending: PendingWebpageURLProtocol?
+                PendingWebpageURLProtocol.onLoad = { request in
+                    XCTAssertTrue(request.request.url?.path.hasSuffix("/page/2") == true)
+                    requests.increment()
+                    if requests.count == 1 {
+                        pending = request
+                        started.fulfill()
+                    } else {
+                        request.respond(with: Self.nextFeedHTML)
+                    }
+                }
+                let first = Task { try await fetcher.more(row) }
+                await fulfillment(of: [started], timeout: 5)
+                let request = try XCTUnwrap(pending)
+                if cancelled {
+                    first.cancel()
+                } else {
+                    Task { @MainActor in request.respond(with: Self.nextFeedHTML) }
+                }
+                XCTAssertTrue(fetcher.isLoadingMore)
+                try await fetcher.more(row)
+                if cancelled {
+                    await assertCancelled(first)
+                } else {
+                    try await first.value
+                }
+                XCTAssertEqual(requests.count, cancelled ? 2 : 1)
+                XCTAssertEqual(fetcher.items.map(\.short_id), ["good", "next"])
+                XCTAssertEqual(fetcher.page, 3)
+                XCTAssertFalse(fetcher.isLoadingMore)
+                XCTAssertFalse(fetcher.loadFailed)
+            }
         }
     }
 

@@ -37,7 +37,7 @@ class NewestFetcher: GenericArrayFetcher<NewestStory> {
         let decodedLists: ParsedStoryList
         do {
             let url = APIConfiguration.shared.newestWebpageURL(page: 1)
-            let loadedPage = try await loadFirstStoryPage(url, using: pageLoader, generation: generation)
+            let loadedPage = try await loadStoryPage(url, using: pageLoader, generation: generation)
             decodedLists = try await StoryListHTMLParser.parseOffMain(
                 loadedPage.html,
                 pageURL: loadedPage.response.url ?? url
@@ -53,33 +53,7 @@ class NewestFetcher: GenericArrayFetcher<NewestStory> {
     }
     
     override func more(_ story: NewestStory? = nil) async throws {
-        guard let story, self.items.last?.id == story.id, hasMorePages, !isLoading, !isLoadingMore else {
-            return
-        }
-        let generation = captureContentGeneration()
-        self.isLoadingMore = true
-        defer {
-            if isCurrentContentGeneration(generation) {
-                isLoadingMore = false
-            }
-        }
-        let url = APIConfiguration.shared.newestWebpageURL(page: self.page)
-        let requestStartedAt = Date()
-        let stories: ParsedStoryList
-        do {
-            let loadedPage = try await pageLoader.load(url)
-            stories = try await StoryListHTMLParser.parseOffMain(
-                loadedPage.html,
-                pageURL: loadedPage.response.url ?? url
-            )
-        } catch {
-            return try handleStoryPageError(error, generation: generation)
-        }
-        guard isCurrentContentGeneration(generation) else {
-            return
-        }
-
-        appendStoryPage(stories.recordingRequestStarted(at: requestStartedAt))
-
+        try await loadNextStoryPage(after: story, using: pageLoader,
+                                    urlForPage: APIConfiguration.shared.newestWebpageURL(page:))
     }
 }
