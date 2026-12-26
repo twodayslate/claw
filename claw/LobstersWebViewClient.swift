@@ -72,8 +72,11 @@ final class LobstersWebViewClient: NSObject {
     }
 
     static func shouldReportNavigationError(_ error: Error) -> Bool {
+        guard !LobstersPageLoader.isCancellation(error) else { return false }
+        // Switching tabs can interrupt a pending WebKit navigation policy
+        // decision. WebKit reports "Frame load interrupted" instead of -999.
         let error = error as NSError
-        return error.domain != NSURLErrorDomain || error.code != NSURLErrorCancelled
+        return error.domain != "WebKitErrorDomain" || error.code != 102
     }
 
     static func shouldRetryJavaScriptEvaluation(after error: Error) -> Bool {
@@ -577,7 +580,9 @@ final class LobstersWebViewClient: NSObject {
         lastNavigationError = error
         completeWaiters(for: activeNavigation, result: .failure(error))
         failNavigation(activeNavigation)
-        onError?(error)
+        if Self.shouldReportNavigationError(error) {
+            onError?(error)
+        }
     }
 }
 
