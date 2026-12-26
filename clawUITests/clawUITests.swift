@@ -794,10 +794,10 @@ class clawUITests: XCTestCase {
         XCTAssertEqual(swipe.label, "Unvote")
     }
 
-    private func openSavedStories(in app: XCUIApplication) {
+    private func openSavedStories(in app: XCUIApplication, username: String = "test") {
         XCTAssertFalse(app.tabBars.buttons["Saved"].exists)
         app.buttons["lobsters-account-profile"].tap()
-        XCTAssertTrue(app.navigationBars["test"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars[username].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
         let picker = app.segmentedControls["user-activity-picker"]
         let saved = picker.buttons["Saved"]
@@ -927,6 +927,60 @@ class clawUITests: XCTestCase {
         XCTAssertEqual(score.label, String(confirmed.score))
         swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
         waitForLabel("Unvote", on: app.buttons["swipe-vote"])
+    }
+
+    private struct SavedPaginationState: Decodable {
+        let firstID: String
+        let incomingID: String
+        let incomingTitle: String
+        let rank: Int
+        let upvoted: Bool
+    }
+
+    private func savedPaginationFixture(reset: Bool = false) async throws -> SavedPaginationState {
+        let base = try localBaseURL()
+        var request = URLRequest(url: base.appendingPathComponent("_claw_test/saved_pagination"))
+        if reset { request.httpMethod = "POST" }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(SavedPaginationState.self, from: data)
+    }
+
+    @MainActor
+    func testSavedPaginationRebuildsAfterDiscussionUnvote() async throws {
+        let initial = try await savedPaginationFixture(reset: true)
+        XCTAssertEqual(initial.rank, 1)
+        XCTAssertTrue(initial.upvoted)
+        let app = configuredApplication()
+        addTeardownBlock { app.terminate() }
+        app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
+        app.launch()
+        let username = "saved_paging"
+        signInToLocalLobstersIfNeeded(app, username: username)
+        openSavedStories(in: app, username: username)
+        let first = app.staticTexts.matching(identifier: "story-row-\(initial.firstID)")
+            .matching(NSPredicate(format: "label == %@", "Saved pagination story 01")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 20))
+        first.tap()
+        let vote = app.buttons["story-vote-\(initial.firstID)"].firstMatch
+        waitForLabel("Remove upvote", on: vote)
+        vote.tap()
+        waitForLabel("Upvote", on: vote)
+        let changed = try await savedPaginationFixture()
+        XCTAssertFalse(changed.upvoted)
+        XCTAssertEqual(changed.rank, 26)
+        addScreenshot(named: "Discussion after Saved rank change")
+        let back = app.navigationBars.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR identifier == 'BackButton'", username)).firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        back.tap()
+        XCTAssertTrue(app.segmentedControls["user-activity-picker"].buttons["Saved"].isSelected)
+        let incoming = app.staticTexts.matching(identifier: "story-row-\(initial.incomingID)")
+            .matching(NSPredicate(format: "label == %@", initial.incomingTitle)).firstMatch
+        let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
+        for _ in 0..<16 where !incoming.isHittable { scrollView.swipeUp() }
+        addScreenshot(named: "Saved after rank change")
+        XCTAssertTrue(incoming.isHittable, "A ranked page boundary must not skip a saved story")
     }
 
     func testFilteredSavedStoryRetainsProfileBookmark() throws {

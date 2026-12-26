@@ -14,6 +14,41 @@ class ClawRateLimitFixture
         host: request.host, port: request.port, protocol: request.scheme)
     end
 
+    # A real 26-story Saved list whose first story crosses the page boundary
+    # after Unvote. A separate reader keeps the other tests' saved state intact.
+    if request.path_info == "/_claw_test/saved_pagination"
+      state = Rails.application.executor.wrap do
+        if request.post?
+          author = User.find_by!(username: "System")
+          reader = User.find_or_create_by!(username: "saved_paging") do |user|
+            user.email = "saved-paging@lobsters.example"
+            user.password = user.password_confirmation = "test"
+            user.invited_by_user = author
+            user.created_at = 2.years.ago
+          end
+          stories = 26.times.map do |index|
+            Story.find_or_create_by!(title: "Saved pagination story %02d" % (index + 1)) do |story|
+              story.user = author
+              story.description = "A disposable fixture for ranked Saved pagination."
+              story.tags = [Tag.find_by!(tag: "test")]
+              story.created_at = Time.utc(2020, 1, 1, 12) - (index.zero? ? 10.minutes : 0)
+            end
+          end
+          SavedStory.where(user: reader).where.not(story: stories).delete_all
+          stories.each { |story| SavedStory.where(user: reader, story: story).first_or_create! }
+          set_story_vote(stories.first, reader, true)
+        else
+          reader = User.find_by!(username: "saved_paging")
+          stories = (1..26).map { |index| Story.find_by!(title: "Saved pagination story %02d" % index) }
+        end
+        ordered = Topic.saved(reader, []).pluck(:headline_id)
+        {firstID: stories.first.short_id, incomingID: stories.last.short_id,
+         incomingTitle: stories.last.title, rank: ordered.index(stories.first.id) + 1,
+         upvoted: Vote.exists?(story: stories.first, user: reader, comment_id: nil, vote: 1)}
+      end
+      return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(state)]]
+    end
+
     # Lose one response after Lobsters has committed the change. An explicit
     # retry should keep the new state even when the original row was neutral.
     lost_save = Rails.root.join("tmp/claw-lost-save-response")

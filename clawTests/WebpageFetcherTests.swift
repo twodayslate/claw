@@ -2289,7 +2289,8 @@ extension WebpageFetcherTests {
             savedPage(ids, more: more).replacingOccurrences(of: "<h2",
                 with: "<div class='voters'><a class='upvoter'>\(score)</a></div><h2")
         }
-        for paginating in [false, true] {
+        for (interaction, paginating) in [(LobstersSession.StoryInteraction.vote, false), (.vote, true),
+                                          (.hide, false), (.hide, true)] {
             PendingWebpageURLProtocol.onLoad = { $0.respond(with: scoredPage(["one"], more: paginating)) }
             try await saved.load()
             let requested = expectation(description: "Older Saved page started")
@@ -2303,24 +2304,74 @@ extension WebpageFetcherTests {
             var confirmed = try XCTUnwrap(saved.items.first)
             confirmed.score = 2
             confirmed.score_is_hidden = true
-            saved.confirmInteraction(.vote, shortID: "one", enabled: true, refreshedStory: confirmed)
-            saved.confirmInteraction(.hide, shortID: "one", enabled: true, refreshedStory: nil)
+            saved.confirmInteraction(interaction, shortID: "one", enabled: true,
+                                     refreshedStory: interaction == .vote ? confirmed : nil)
             let cursor = saved.page
             try XCTUnwrap(pending).respond(with: scoredPage(paginating ? ["one", "two"] : ["one"]))
             try await refresh.value
             let row = try XCTUnwrap(saved.items.first)
-            XCTAssertEqual(row.score, 2)
-            XCTAssertEqual(row.score_is_hidden, true)
-            XCTAssertEqual(row.user_upvoted, true)
-            XCTAssertEqual(row.user_hidden, true)
-            XCTAssertEqual(saved.page, paginating ? cursor + 1 : 2)
-            XCTAssertEqual(saved.items.map(\.id), paginating ? ["one", "two"] : ["one"])
+            XCTAssertEqual(row.score, interaction == .vote ? 2 : 1)
+            XCTAssertEqual(row.score_is_hidden, interaction == .vote)
+            XCTAssertEqual(row.user_upvoted, interaction == .vote)
+            XCTAssertEqual(row.user_hidden, interaction == .hide)
+            if interaction == .vote {
+                XCTAssertFalse(saved.hasLoadedContent, "A rank change requires a new cursor")
+                XCTAssertEqual(saved.page, cursor, "The older page must not advance the cursor")
+                XCTAssertEqual(saved.items.map(\.id), ["one"])
+            } else {
+                XCTAssertTrue(saved.hasLoadedContent)
+                XCTAssertEqual(saved.page, paginating ? cursor + 1 : 2)
+                XCTAssertEqual(saved.items.map(\.id), paginating ? ["one", "two"] : ["one"])
+            }
 
             PendingWebpageURLProtocol.onLoad = { $0.respond(with: scoredPage(["one"], score: 3)) }
             try await saved.reload()
             XCTAssertEqual(saved.items.first?.score, 3, "A newer read supersedes the confirmation")
             XCTAssertEqual(saved.items.first?.user_upvoted, false)
             XCTAssertEqual(saved.items.first?.user_hidden, false)
+        }
+    }
+
+    @MainActor
+    func testSavedStoriesReloadRankedPagesAfterVote() async throws {
+        for unvoting in [true, false] {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [WebpageURLProtocol.self]
+            let network = URLSession(configuration: config)
+            defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+            let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+                throttle: LobstersRequestThrottle(minimumInterval: 0))
+            let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+            let initialIDs = (1...25).map { "row\($0)" }
+            let rankedIDs = unvoting ? Array(initialIDs.dropFirst()) + ["row26", "row1"] : ["row26"] + initialIDs
+            var rankChanged = false
+            var paths: [String] = []
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                paths.append(url.path)
+                let pageTwo = url.path == "/saved/page/2"
+                let ids = pageTwo ? [rankedIDs.last!] : rankChanged ? Array(rankedIDs.prefix(25)) : initialIDs
+                let html = self.savedPage(ids, more: !pageTwo)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+            }
+            try await saved.loadIfEmpty()
+            rankChanged = true
+            let revision = saved.revision
+            // The promoted saved story can be outside the loaded prefix.
+            saved.confirmInteraction(.vote, shortID: unvoting ? "row1" : "row26",
+                                     enabled: !unvoting, refreshedStory: nil)
+            XCTAssertEqual(saved.revision, revision + 1)
+            XCTAssertFalse(saved.hasLoadedContent)
+            XCTAssertEqual(saved.items.map(\.id), initialIDs, "Keep the displayed rows until the new page arrives")
+            try await saved.more(saved.items.last)
+            XCTAssertEqual(paths, ["/saved"], "Never use the old cursor after a rank change")
+            // Returning to Saved or its revision observer rebuilds page one first.
+            try await saved.loadIfEmpty()
+            try await saved.more(saved.items.last)
+            XCTAssertEqual(paths, ["/saved", "/saved", "/saved/page/2"])
+            XCTAssertEqual(saved.items.map(\.id), rankedIDs)
+            XCTAssertEqual(saved.items.count, 26)
+            XCTAssertFalse(saved.hasMorePages)
         }
     }
 }

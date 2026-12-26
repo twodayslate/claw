@@ -95,13 +95,19 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
             enabled: enabled, refreshedStory: refreshedStory, confirmedAt: Date())
         applyConfirmedInteraction(interaction, shortID: shortID, enabled: enabled,
                                   refreshedStory: refreshedStory)
+        if interaction == .vote { invalidatePagination() }
     }
 
     func confirm(shortID: String, saved: Bool) {
-        // Saved is ordered by Lobsters. Adding or removing a row also shifts
-        // the offsets of subsequent pages, including any request in flight.
-        supersedePendingLoads()
+        invalidatePagination()
         if !saved { items.removeAll { $0.short_id == shortID } }
+    }
+
+    private func invalidatePagination() {
+        // Saves change membership and votes change ranking. Either can move
+        // unseen stories ahead of the cursor, including a page already in flight.
+        // Keep the displayed rows and their discussion until page one refreshes.
+        supersedePendingLoads()
         hasLoadedContent = false
         failedPage = nil
         loadFailed = false
