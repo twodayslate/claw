@@ -31,6 +31,7 @@ class TagFetcher: ObservableObject {
     }
 
     @Published var isLoading = false
+    @Published private(set) var needsRetry = false
     private var loadWasCancelled = false
     
     func loadIfEmpty() async throws {
@@ -60,16 +61,28 @@ class TagFetcher: ObservableObject {
         
         let data: Data
         do {
-            data = try await pageLoader.data(from: url)
+            data = try await loadTagData(from: url)
         } catch is CancellationError {
-            loadWasCancelled = true
+            // Only a cancelled appearance should hand the load to a waiting view.
+            loadWasCancelled = Task.isCancelled
+            if !loadWasCancelled && tags.isEmpty { needsRetry = true }
             throw CancellationError()
         }
         
         let decodedLists = try JSONDecoder().decode([Tag].self, from: data)
         
         let sorted = decodedLists.sorted(by: {$0.tag < $1.tag})
+        needsRetry = false
         TagFetcher.cachedTags = sorted
         self.tags = sorted
+    }
+
+    private func loadTagData(from url: URL) async throws -> Data {
+        do {
+            return try await pageLoader.data(from: url)
+        } catch is CancellationError where !Task.isCancelled && tags.isEmpty {
+            // Keep the same load in progress while retrying one interrupted request.
+            return try await pageLoader.data(from: url)
+        }
     }
 }

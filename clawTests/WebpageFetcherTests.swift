@@ -1607,6 +1607,57 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testTagPickerRetriesInterruptedRequestsOnlyWhenEmpty() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let loader = LobstersPageLoader(session: session, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let oldTags = TagFetcher.cachedTags
+        defer {
+            WebpageURLProtocol.requestHandler = nil
+            session.invalidateAndCancel()
+            TagFetcher.cachedTags = oldTags
+        }
+        let fetcher = TagFetcher(pageLoader: loader)
+        fetcher.tags = []
+        let requests = StoryRequestCounter()
+        WebpageURLProtocol.requestHandler = { request in
+            requests.increment()
+            guard requests.count == 4 else { throw URLError(.cancelled) }
+            let response = HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200,
+                httpVersion: nil, headerFields: nil)!
+            let json = #"[{"tag":"test","privileged":false,"is_media":false,"active":true,"hotness_mod":0}]"#
+            return (response, Data(json.utf8))
+        }
+
+        let leaving = Task { try await fetcher.loadIfEmpty() }
+        leaving.cancel()
+        await assertCancelled(leaving)
+        XCTAssertEqual(requests.count, 0)
+        XCTAssertFalse(fetcher.needsRetry)
+
+        await assertCancelled(Task { try await fetcher.loadIfEmpty() })
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(fetcher.needsRetry)
+        XCTAssertTrue(fetcher.tags.isEmpty)
+        XCTAssertFalse(fetcher.isLoading)
+
+        // A pull to refresh can recover from a single interruption.
+        try await fetcher.load()
+        XCTAssertEqual(requests.count, 4)
+        XCTAssertFalse(fetcher.needsRetry)
+        XCTAssertEqual(fetcher.tags.map(\.tag), ["test"])
+
+        // Once populated, preserve metadata without repeating an interrupted refresh.
+        await assertCancelled(Task { try await fetcher.load() })
+        XCTAssertEqual(requests.count, 5)
+        XCTAssertFalse(fetcher.needsRetry)
+        XCTAssertEqual(fetcher.tags.map(\.tag), ["test"])
+        XCTAssertEqual(TagFetcher.cachedTags, fetcher.tags)
+    }
+
+    @MainActor
     func testTagMetadataStaysCachedUntilExplicitRefresh() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WebpageURLProtocol.self]
@@ -1809,6 +1860,51 @@ extension WebpageFetcherTests {
 
 extension WebpageFetcherTests {
     @MainActor
+    func testInterruptedCachedTagLoadWarnsUntilFirstPageSucceeds() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let loader = LobstersPageLoader(session: session, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let tags = ["interrupted-tag-cache"]
+        defer {
+            WebpageURLProtocol.requestHandler = nil
+            session.invalidateAndCancel()
+            TagStoryFetcher.cachedStories[tags] = nil
+        }
+        var cached = NewestStory.placeholder
+        cached.short_id = "cached"
+        TagStoryFetcher.cachedStories[tags] = ParsedStoryList(stories: [cached], skippedStoryCount: 2)
+        let fetcher = TagStoryFetcher(tags: tags, pageLoader: loader)
+        let requests = StoryRequestCounter()
+        WebpageURLProtocol.requestHandler = { request in
+            requests.increment()
+            if requests.count <= 2 { throw URLError(.cancelled) }
+            let response = HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200,
+                httpVersion: nil, headerFields: nil)!
+            return (response, Data(Self.partialFeedHTML.utf8))
+        }
+
+        await assertCancelled(Task { try await fetcher.loadIfEmpty() })
+        XCTAssertTrue(fetcher.loadFailed)
+        XCTAssertEqual(fetcher.items.map(\.id), ["cached"])
+        XCTAssertEqual(fetcher.skippedStoryCount, 2)
+        XCTAssertFalse(fetcher.hasLoadedContent)
+        XCTAssertFalse(fetcher.hasMorePages)
+        try await fetcher.more(fetcher.items.last)
+        XCTAssertEqual(requests.count, 2, "The cache has no pagination cursor")
+
+        try await fetcher.reload()
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertFalse(fetcher.loadFailed)
+        XCTAssertEqual(fetcher.items.map(\.id), ["good"])
+        XCTAssertEqual(fetcher.skippedStoryCount, 1)
+        XCTAssertTrue(fetcher.hasLoadedContent)
+        XCTAssertTrue(fetcher.hasMorePages)
+        XCTAssertEqual(fetcher.page, 2)
+    }
+
+    @MainActor
     func testCancelledCachedTagAppearanceRetriesAndRestoresPagination() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [WebpageURLProtocol.self]
@@ -1852,6 +1948,7 @@ extension WebpageFetcherTests {
         appearance.cancel()
         _ = await appearance.result
         XCTAssertEqual(requests.count, 0, "Leaving must cancel the queued initial request")
+        XCTAssertFalse(fetcher.loadFailed)
 
         try await fetcher.loadIfEmpty()
         XCTAssertEqual(requests.count, 1, "Returning must retry despite provisional cached rows")

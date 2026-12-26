@@ -132,8 +132,8 @@ extension GenericArrayFetcher where T == NewestStory {
             if !hasLoadedContent && Task.isCancelled {
                 loadWasCancelled = true
                 if !loadFailed { hasAttemptedLoad = false }
-            } else if !hasLoadedContent && items.isEmpty {
-                // No appearance task will restart this load. Offer pull to refresh.
+            } else if !hasLoadedContent {
+                // Even visible cached rows need a successful first page to paginate.
                 loadFailed = true
             }
         } else {
