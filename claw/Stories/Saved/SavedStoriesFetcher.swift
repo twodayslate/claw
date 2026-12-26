@@ -8,6 +8,7 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
     private let pageLoader: LobstersPageLoader
     @Published private(set) var revision = 0
     private(set) var failedPage: Int?
+    var didLoadPage: ((SavedStoriesFetcher, [NewestStory], Date) -> Void)?
 
     init(username: String, pageLoader: LobstersPageLoader = .shared) {
         self.username = username
@@ -56,6 +57,7 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
             }
             hasMorePages = result.hasNext
             failedPage = nil
+            didLoadPage?(self, stories.stories, started)
         } catch {
             guard isCurrentContentGeneration(generation) else { return }
             if !Task.isCancelled && !(error is CancellationError) {

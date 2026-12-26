@@ -53,12 +53,7 @@ private struct StoryActions<S: GenericStory, Share: View>: ViewModifier {
     @State private var sharedURL: URL?
     @State private var error: Error?
 
-    private struct SaveFailure {
-        let error: Error
-        let desiredState: Bool?
-    }
-
-    @State private var saveFailure: SaveFailure?
+    @State private var saveFailure: LobstersSession.SaveFailure?
 
     private var state: StorySwipeState {
         var state = confirmations.resolving(story.swipeState)
@@ -205,7 +200,8 @@ private struct StoryActions<S: GenericStory, Share: View>: ViewModifier {
             } catch {
                 guard account == session.username else { return }
                 if interaction == .save {
-                    saveFailure = SaveFailure(error: error, desiredState: desiredState)
+                    saveFailure = error as? LobstersSession.SaveFailure
+                        ?? .init(error: error, desiredState: desiredState)
                 } else {
                     self.error = error
                 }

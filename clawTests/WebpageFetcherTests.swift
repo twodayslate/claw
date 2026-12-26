@@ -2124,7 +2124,7 @@ extension WebpageFetcherTests {
         var html = savedPage(["one"])
         WebpageURLProtocol.requestHandler = { request in
             let url = try XCTUnwrap(request.url)
-            let body = url.path == "/saved" ? html : "<body></body>"
+            let body = url.path == "/saved" || url.path.hasPrefix("/saved/page/") ? html : "<body></body>"
             return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
         }
 
@@ -2133,14 +2133,27 @@ extension WebpageFetcherTests {
         XCTAssertNil(session.savedStories(forProfile: "bob"))
         try await first.load()
         var story = try XCTUnwrap(first.items.first)
+        var profileRow = story
+        profileRow.user_saved = nil
+        profileRow.swipeStateRequestStartedAt = nil
+        XCTAssertEqual(session.isSaved(profileRow), true)
         let now = Date()
         coordinator.didSave(shortID: story.id, change: .init(enabled: false, confirmedAt: now), username: "alice")
         XCTAssertFalse(try XCTUnwrap(session.isSaved(story)))
+        XCTAssertEqual(session.isSaved(profileRow), false)
         XCTAssertTrue(first.items.isEmpty)
         story.swipeStateRequestStartedAt = now.addingTimeInterval(1)
         XCTAssertTrue(try XCTUnwrap(session.isSaved(story)), "Newer reads must supersede older confirmations")
         try await first.load()
         XCTAssertEqual(first.items.count, 1)
+        XCTAssertEqual(session.isSaved(profileRow), true, "A web save must supersede the older local removal")
+
+        html = savedPage(["two"], more: true)
+        try await first.reload()
+        XCTAssertEqual(session.isSaved(profileRow), true, "Missing from page one does not mean unsaved")
+        html = savedPage(["three"])
+        try await first.more(first.items.last)
+        XCTAssertEqual(session.isSaved(profileRow), false, "A complete refresh must reconcile removals")
 
         html = savedPage(["other"], username: "bob")
         await coordinator.didAuthenticate(username: "bob", cookie: cookie, source: source)
@@ -2148,6 +2161,7 @@ extension WebpageFetcherTests {
         let second = try XCTUnwrap(session.savedStories(forProfile: "bob"))
         XCTAssertTrue(first.items.isEmpty)
         XCTAssertTrue(second.items.isEmpty)
+        XCTAssertNil(session.isSaved(profileRow))
         story.swipeStateRequestStartedAt = now
         XCTAssertNil(session.isSaved(story), "Do not show Alice’s saved state while Bob’s feed loads")
         try await second.load()

@@ -14,6 +14,18 @@ class ClawRateLimitFixture
         host: request.host, port: request.port, protocol: request.scheme)
     end
 
+    # Lose one response after Lobsters has committed the change. An explicit
+    # retry should keep the new state even when the original row was neutral.
+    lost_save = Rails.root.join("tmp/claw-lost-save-response")
+    if request.post? && %r{\A/stories/([^/]+)/(?:un)?save\z}.match?(request.path_info) &&
+        lost_save.exist? && lost_save.mtime > Time.now - 120 && lost_save.read == request.path_info.split("/")[2]
+      lost_save.delete
+      status, headers, body = @app.call(env)
+      return [status, headers, body] unless status == 200
+      body.close if body.respond_to?(:close)
+      return [503, {"content-type" => "text/plain", "cache-control" => "no-store"}, ["Lost save confirmation"]]
+    end
+
     # Simulate another client changing the same account's saved/hidden state.
     if env["PATH_INFO"] == "/_claw_test/story_action_state"
       params = Rack::Request.new(env).params
@@ -21,6 +33,11 @@ class ClawRateLimitFixture
         story = Story.find_by!(short_id: params.fetch("story_id"))
         user = User.find_by!(username: "test")
         if env["REQUEST_METHOD"] == "POST"
+          if params["lose_save_response"] == "true"
+            lost_save.write(story.short_id)
+          elsif params["lose_save_response"] == "false"
+            lost_save.delete if lost_save.exist?
+          end
           if params.key?("saved")
             if params["saved"] == "true"
               SavedStory.where(story: story, user: user).first_or_create!
