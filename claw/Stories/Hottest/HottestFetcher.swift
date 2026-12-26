@@ -33,7 +33,7 @@ class HottestFetcher: GenericArrayFetcher<NewestStory> {
         let decodedLists: ParsedStoryList
         do {
             let url = APIConfiguration.shared.hottestWebpageURL(page: 1)
-            let loadedPage = try await pageLoader.load(url)
+            let loadedPage = try await loadFirstStoryPage(url, using: pageLoader, generation: generation)
             decodedLists = try await StoryListHTMLParser.parseOffMain(
                 loadedPage.html,
                 pageURL: loadedPage.response.url ?? url

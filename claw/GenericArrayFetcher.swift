@@ -8,7 +8,10 @@ class GenericArrayFetcher<T: Hashable & Codable>: ObservableObject {
 
     @Published var isLoadingMore = false
     @Published var isReloading = false
-    @Published var isLoading = false
+    @Published var isLoading = false {
+        didSet { if isLoading { loadWasCancelled = false } }
+    }
+    private var loadWasCancelled = false
     @Published var hasAttemptedLoad = false {
         didSet { if hasAttemptedLoad { hasRequestedContent = true } }
     }
@@ -70,8 +73,8 @@ class GenericArrayFetcher<T: Hashable & Codable>: ObservableObject {
                 if !isLoading || !isCurrentContentGeneration(generation) { break }
             }
             try Task.checkCancellation()
-            // Only an interrupted first load resets hasAttemptedLoad.
-            guard isCurrentContentGeneration(generation), !hasAttemptedLoad else { return }
+            // A previous failure can still be visible when its retry is cancelled.
+            guard isCurrentContentGeneration(generation), loadWasCancelled else { return }
         }
         try await load()
     }
@@ -111,12 +114,28 @@ class GenericArrayFetcher<T: Hashable & Codable>: ObservableObject {
 // Keep feed publication consistent across Hottest, Newest, and Tags.
 // Callers validate their request generation before applying a page.
 extension GenericArrayFetcher where T == NewestStory {
+    func loadFirstStoryPage(_ url: URL, using loader: LobstersPageLoader,
+                            generation: UInt) async throws -> LoadedLobstersPage {
+        do {
+            return try await loader.load(url)
+        } catch is CancellationError where !Task.isCancelled && !hasLoadedContent
+            && isCurrentContentGeneration(generation) {
+            // URLSession can cancel a request while the tab is still visible.
+            // Give the first page one more attempt through the normal throttle.
+            return try await loader.load(url)
+        }
+    }
+
     func handleStoryPageError(_ error: Error, generation: UInt) throws {
         guard isCurrentContentGeneration(generation) else { return }
         if error is CancellationError {
-            // A cancelled first request hasn't established an empty feed.
-            // Keep any earlier result or failure until a real refresh finishes.
-            if !hasLoadedContent && !loadFailed { hasAttemptedLoad = false }
+            if !hasLoadedContent && Task.isCancelled {
+                loadWasCancelled = true
+                if !loadFailed { hasAttemptedLoad = false }
+            } else if !hasLoadedContent && items.isEmpty {
+                // No appearance task will restart this load. Offer pull to refresh.
+                loadFailed = true
+            }
         } else {
             loadFailed = true
         }

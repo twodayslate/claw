@@ -84,7 +84,7 @@ class TagStoryFetcher: GenericArrayFetcher<NewestStory> {
         let url = APIConfiguration.shared.tagStoryWebpageURL(tags: self.tags, page: 1)
         let page: LoadedLobstersPage
         do {
-            page = try await pageLoader.load(url)
+            page = try await loadFirstStoryPage(url, using: pageLoader, generation: generation)
         } catch LobstersPageLoaderError.unsuccessfulStatusCode(404) {
             guard isCurrentContentGeneration(generation) else {
                 return
