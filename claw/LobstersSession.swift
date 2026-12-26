@@ -80,7 +80,7 @@ final class LobstersSession: ObservableObject {
             savedStories = account.map { SavedStoriesFetcher(username: $0, pageLoader: pageLoader) }
             savedStates.removeAll()
             savedStories?.didLoadPage = { [weak self] list, page, started in
-                self?.reconcileSavedPage(list, page: page, started: started)
+                await self?.reconcileSavedPage(list, page: page, started: started)
             }
         }
     }
@@ -424,7 +424,7 @@ final class LobstersSession: ObservableObject {
         savedStories?.confirm(shortID: shortID, saved: change.enabled)
     }
 
-    private func reconcileSavedPage(_ list: SavedStoriesFetcher, page: [NewestStory], started: Date) {
+    private func reconcileSavedPage(_ list: SavedStoriesFetcher, page: [NewestStory], started: Date) async {
         guard list === savedStories else { return }
         // Profile JSON has no account state. Carry newer web saves over to those
         // rows without triggering another reload or treating a partial list as complete.
@@ -432,14 +432,30 @@ final class LobstersSession: ObservableObject {
         for story in page where (states[story.id]?.confirmedAt ?? .distantPast) <= started {
             states[story.id] = .init(enabled: true, confirmedAt: started)
         }
-        if !list.hasMorePages && list.skippedStoryCount == 0 {
-            let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
-            let ids = Set(list.items.map(\.id))
-            for (id, state) in states where state.enabled && state.confirmedAt <= firstRequest && !ids.contains(id) {
-                states[id] = .init(enabled: false, confirmedAt: firstRequest)
+        savedStates = states
+        guard !list.hasMorePages, list.skippedStoryCount == 0 else { return }
+        let generation = list.captureContentGeneration()
+        let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
+        let ids = Set(list.items.map(\.id))
+        // Saved also applies tag filters. Absence from the list cannot prove an unsave.
+        for (id, state) in states where state.enabled && state.confirmedAt <= firstRequest && !ids.contains(id) {
+            guard list === savedStories, list.isCurrentContentGeneration(generation) else { return }
+            let checkedAt = Date()
+            do {
+                let url = APIConfiguration.shared.storyURL(shortId: id)
+                let page = try await pageLoader.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+                let saved = try await StoryListHTMLParser.savedState(page.html, pageURL: page.response.url ?? url,
+                                                                    username: list.username, shortID: id)
+                try Task.checkCancellation()
+                guard list === savedStories, list.isCurrentContentGeneration(generation) else { return }
+                if (savedStates[id]?.confirmedAt ?? .distantPast) <= checkedAt {
+                    savedStates[id] = .init(enabled: saved, confirmedAt: checkedAt)
+                }
+            } catch {
+                // Preserve the last verified bookmark if the account or page cannot be checked.
+                if Task.isCancelled || error is CancellationError { return }
             }
         }
-        savedStates = states
     }
 
     /// Apply the displayed state; neutral labels without account state still toggle the webpage.
@@ -811,8 +827,8 @@ final class LobstersSession: ObservableObject {
                                            refreshedStory: refreshedStory)
         if interaction != .save {
             for list in coordinator.savedLists(for: username) {
-                list.applyConfirmedInteraction(interaction, shortID: shortID, enabled: enabled,
-                                               refreshedStory: refreshedStory)
+                list.confirmInteraction(interaction, shortID: shortID, enabled: enabled,
+                                        refreshedStory: refreshedStory)
             }
         }
         contentRefresher.invalidate()

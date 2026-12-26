@@ -8,7 +8,14 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
     private let pageLoader: LobstersPageLoader
     @Published private(set) var revision = 0
     private(set) var failedPage: Int?
-    var didLoadPage: ((SavedStoriesFetcher, [NewestStory], Date) -> Void)?
+    var didLoadPage: ((SavedStoriesFetcher, [NewestStory], Date) async -> Void)?
+
+    private struct Confirmation {
+        let enabled: Bool
+        let refreshedStory: NewestStory?
+        let confirmedAt: Date
+    }
+    private var confirmations: [String: [LobstersSession.StoryInteraction: Confirmation]] = [:]
 
     init(username: String, pageLoader: LobstersPageLoader = .shared) {
         self.username = username
@@ -49,7 +56,20 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
             let result = try await StoryListHTMLParser.parseSaved(loaded.html, pageURL: url, username: username)
             try Task.checkCancellation()
             guard isCurrentContentGeneration(generation) else { return }
-            let stories = result.stories.recordingRequestStarted(at: started)
+            let parsed = result.stories.recordingRequestStarted(at: started)
+            let stories = ParsedStoryList(stories: parsed.stories.map { item in
+                var story = item
+                for (interaction, confirmation) in confirmations[item.id] ?? [:] {
+                    if confirmation.confirmedAt >= started {
+                        story.applyConfirmedInteraction(interaction, enabled: confirmation.enabled,
+                                                        refreshedStory: confirmation.refreshedStory)
+                    } else {
+                        confirmations[item.id]?[interaction] = nil
+                    }
+                }
+                if confirmations[item.id]?.isEmpty == true { confirmations[item.id] = nil }
+                return story
+            }, skippedStoryCount: parsed.skippedStoryCount)
             if number == 1 {
                 replaceStoryPage(stories)
             } else {
@@ -57,7 +77,7 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
             }
             hasMorePages = result.hasNext
             failedPage = nil
-            didLoadPage?(self, stories.stories, started)
+            await didLoadPage?(self, stories.stories, started)
         } catch {
             guard isCurrentContentGeneration(generation) else { return }
             if !Task.isCancelled && !(error is CancellationError) {
@@ -66,6 +86,15 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
             }
             throw error
         }
+    }
+
+    func confirmInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String,
+                            enabled: Bool, refreshedStory: NewestStory?) {
+        guard interaction != .save else { return }
+        confirmations[shortID, default: [:]][interaction] = .init(
+            enabled: enabled, refreshedStory: refreshedStory, confirmedAt: Date())
+        applyConfirmedInteraction(interaction, shortID: shortID, enabled: enabled,
+                                  refreshedStory: refreshedStory)
     }
 
     func confirm(shortID: String, saved: Bool) {

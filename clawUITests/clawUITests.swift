@@ -882,7 +882,8 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
         XCTAssertTrue(picker.buttons["Stories"].isSelected)
         addScreenshot(named: "Profile after sign out")
-        app.navigationBars.buttons["Settings"].tap()
+        let back = app.navigationBars.buttons["Settings"]
+        if back.exists { back.tap() } else { app.navigationBars.buttons["BackButton"].tap() }
         XCTAssertTrue(app.buttons["Sign In to Lobsters"].waitForExistence(timeout: 60))
     }
 
@@ -927,6 +928,48 @@ class clawUITests: XCTestCase {
         XCTAssertEqual(score.label, String(confirmed.score))
         swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
         waitForLabel("Unvote", on: app.buttons["swipe-vote"])
+    }
+
+    func testFilteredSavedStoryRetainsProfileBookmark() throws {
+        let original = try storyActionState()
+        let storyID = try localStoryID()
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden, filtered: original.filtered)
+        }
+        _ = try storyActionState(saved: true, hidden: false, filtered: false)
+        app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        openSavedStories(in: app)
+        let row = app.staticTexts["story-row-\(storyID)"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        _ = try storyActionState(filtered: true)
+        let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
+        let empty = app.staticTexts["No saved stories"]
+        for _ in 0..<4 where !empty.exists {
+            scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35)).press(forDuration: 0.1,
+                thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.9)))
+            if empty.waitForExistence(timeout: 8) { break }
+        }
+        XCTAssertTrue(empty.exists)
+        selectTab("Hottest", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        scroll(app.scrollViews.firstMatch, untilHittable: row)
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        let title = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        scroll(app.scrollViews["user-profile-scroll"].firstMatch, untilHittable: title)
+        title.press(forDuration: 1.2)
+        let action = app.buttons["story-save-\(storyID)"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 10))
+        addScreenshot(named: "Filtered story bookmark")
+        XCTAssertTrue(try storyActionState().saved)
+        XCTAssertEqual(action.label, "Unsave")
     }
 
     func testSavedStoriesArePrivateToOwnProfile() throws {
@@ -1077,6 +1120,7 @@ class clawUITests: XCTestCase {
     private struct StoryActionState: Decodable {
         let saved: Bool
         let hidden: Bool
+        let filtered: Bool
     }
 
     private final class StoryActionStateResponse: @unchecked Sendable {
@@ -1095,17 +1139,18 @@ class clawUITests: XCTestCase {
     }
 
     private func storyActionState(saved: Bool? = nil, hidden: Bool? = nil,
-                                  loseSaveResponse: Bool? = nil) throws -> StoryActionState {
+                                  loseSaveResponse: Bool? = nil, filtered: Bool? = nil) throws -> StoryActionState {
         var url = try XCTUnwrap(URLComponents(url: localBaseURL(), resolvingAgainstBaseURL: true))
         url.path = "/_claw_test/story_action_state"
         url.queryItems = [URLQueryItem(name: "story_id", value: try localStoryID())]
         if let saved { url.queryItems?.append(URLQueryItem(name: "saved", value: String(saved))) }
         if let hidden { url.queryItems?.append(URLQueryItem(name: "hidden", value: String(hidden))) }
+        if let filtered { url.queryItems?.append(URLQueryItem(name: "filtered", value: String(filtered))) }
         if let loseSaveResponse {
             url.queryItems?.append(URLQueryItem(name: "lose_save_response", value: String(loseSaveResponse)))
         }
         var request = URLRequest(url: try XCTUnwrap(url.url))
-        if saved != nil || hidden != nil || loseSaveResponse != nil { request.httpMethod = "POST" }
+        if saved != nil || hidden != nil || loseSaveResponse != nil || filtered != nil { request.httpMethod = "POST" }
         let response = StoryActionStateResponse()
         let completed = expectation(description: "Read or change the local story action state")
         URLSession.shared.dataTask(with: request) { data, urlResponse, error in

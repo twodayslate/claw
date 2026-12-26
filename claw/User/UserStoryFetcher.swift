@@ -129,22 +129,29 @@ extension GenericArrayFetcher where T == NewestStory {
                                    enabled: Bool, refreshedStory: NewestStory?) {
         guard let index = items.firstIndex(where: { $0.short_id == shortID }) else { return }
         var story = items[index]
+        story.applyConfirmedInteraction(interaction, enabled: enabled, refreshedStory: refreshedStory)
+        // Update the loaded row without replacing pagination or navigation.
+        items[index] = story
+    }
+}
+
+extension NewestStory {
+    mutating func applyConfirmedInteraction(_ interaction: LobstersSession.StoryInteraction,
+                                            enabled: Bool, refreshedStory: NewestStory?) {
         switch interaction {
         case .vote:
             // The retained webpage adjusts its old score locally. Only a fresh
             // server read can reconcile votes made by other accounts meanwhile.
-            if let refreshedStory, refreshedStory.short_id == shortID {
-                story.score = refreshedStory.score
-                story.score_is_hidden = refreshedStory.score_is_hidden
-                story.score_is_unavailable = refreshedStory.score_is_unavailable
+            if let refreshedStory, refreshedStory.short_id == short_id {
+                score = refreshedStory.score
+                score_is_hidden = refreshedStory.score_is_hidden
+                score_is_unavailable = refreshedStory.score_is_unavailable
             }
-            story.user_upvoted = enabled
+            user_upvoted = enabled
         case .save:
-            story.user_saved = enabled
+            user_saved = enabled
         case .hide:
-            story.user_hidden = enabled
+            user_hidden = enabled
         }
-        // Update the loaded row without replacing pagination or navigation.
-        items[index] = story
     }
 }

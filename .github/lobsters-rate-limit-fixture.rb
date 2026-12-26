@@ -33,6 +33,14 @@ class ClawRateLimitFixture
         story = Story.find_by!(short_id: params.fetch("story_id"))
         user = User.find_by!(username: "test")
         if env["REQUEST_METHOD"] == "POST"
+          if params.key?("filtered")
+            tag = story.tags.first!
+            if params["filtered"] == "true"
+              TagFilter.find_or_create_by!(user: user, tag: tag)
+            else
+              TagFilter.where(user: user, tag: tag).delete_all
+            end
+          end
           if params["lose_save_response"] == "true"
             lost_save.write(story.short_id)
           elsif params["lose_save_response"] == "false"
@@ -53,7 +61,8 @@ class ClawRateLimitFixture
             end
           end
         end
-        {saved: SavedStory.exists?(story: story, user: user), hidden: HiddenStory.exists?(story: story, user: user)}
+        {saved: SavedStory.exists?(story: story, user: user), hidden: HiddenStory.exists?(story: story, user: user),
+         filtered: TagFilter.exists?(user: user, tag: story.tags.first)}
       end
       return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(state)]]
     end
