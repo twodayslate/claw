@@ -794,6 +794,130 @@ class clawUITests: XCTestCase {
         XCTAssertEqual(swipe.label, "Unvote")
     }
 
+    func testSavedStoriesFromWebMenuAndDiscussion() throws {
+        let original = try storyActionState()
+        let storyID = try localStoryID()
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden)
+        }
+        _ = try storyActionState(saved: true, hidden: false)
+        app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        XCTAssertFalse(app.tabBars.buttons["Saved"].exists)
+        app.buttons["lobsters-account-profile"].tap()
+        let profile = app.navigationBars["test"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
+        let picker = app.segmentedControls["user-activity-picker"]
+        let saved = picker.buttons["Saved"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        scroll(scrollView, untilHittable: saved)
+        XCTAssertTrue(picker.buttons["Stories"].isSelected)
+        saved.tap()
+        let row = app.staticTexts["story-row-\(storyID)"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        scroll(scrollView, untilHittable: row)
+        addScreenshot(named: "Saved stories on own profile")
+        row.press(forDuration: 1.2)
+        let unsave = app.buttons["Unsave"].firstMatch
+        XCTAssertTrue(unsave.waitForExistence(timeout: 5))
+        addScreenshot(named: "Saved story menu")
+        unsave.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 20))
+        XCTAssertFalse(try storyActionState().saved)
+
+        // Save again on the website while the profile is open. Refresh should
+        // recover the row even when the list was previously empty.
+        _ = try storyActionState(saved: true)
+        for _ in 0..<3 where !row.exists {
+            scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35)).press(forDuration: 0.1,
+                thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.9)))
+            if row.waitForExistence(timeout: 10) { break }
+        }
+        XCTAssertTrue(row.exists)
+        scroll(scrollView, untilHittable: row)
+        row.tap()
+        let bookmark = app.buttons["story-save-\(storyID)"].firstMatch
+        XCTAssertTrue(bookmark.waitForExistence(timeout: 20))
+        waitForLabel("Unsave", on: bookmark)
+        bookmark.tap()
+        waitForLabel("Save", on: bookmark)
+        XCTAssertFalse(try storyActionState().saved)
+        bookmark.tap()
+        waitForLabel("Unsave", on: bookmark)
+        addScreenshot(named: "Saved discussion")
+        XCTAssertTrue(try storyActionState().saved)
+        app.navigationBars.buttons["test"].tap()
+        XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.isSelected)
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        scroll(scrollView, untilHittable: row)
+        row.tap()
+        XCTAssertTrue(bookmark.waitForExistence(timeout: 20))
+        waitForLabel("Unsave", on: bookmark)
+        bookmark.tap()
+        waitForLabel("Save", on: bookmark)
+        XCTAssertFalse(try storyActionState().saved)
+        app.navigationBars.buttons["test"].tap()
+        XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.isSelected)
+        XCTAssertTrue(row.waitForNonExistence(timeout: 10))
+        addScreenshot(named: "Saved after removing a story")
+
+        picker.buttons["Comments"].tap()
+        saved.tap()
+        XCTAssertTrue(saved.isSelected)
+        app.buttons["user-profile-actions"].tap()
+        app.buttons["user-profile-sign-out"].tap()
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(picker.buttons["Stories"].isSelected)
+        addScreenshot(named: "Profile after sign out")
+        app.navigationBars.buttons["Settings"].tap()
+        XCTAssertTrue(app.buttons["Sign In to Lobsters"].waitForExistence(timeout: 60))
+    }
+
+    func testSavedStoriesArePrivateToOwnProfile() throws {
+        let base = try localBaseURL()
+        let app = configuredApplication()
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        let picker = app.segmentedControls["user-activity-picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        XCTAssertTrue(picker.buttons["Stories"].exists)
+        XCTAssertTrue(picker.buttons["Comments"].exists)
+        XCTAssertFalse(picker.buttons["Saved"].exists)
+        addScreenshot(named: "Other user profile")
+    }
+
+    func testFailedSaveOffersRetryAndKeepsBookmarkUnchanged() throws {
+        let app = configuredApplication()
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        // This local fixture has a readable story but no usable save form.
+        try openLocalStory("errcmt", in: app)
+        let commentsError = app.alerts["Error!"]
+        XCTAssertTrue(commentsError.waitForExistence(timeout: 20))
+        commentsError.buttons["Okay"].tap()
+        let bookmark = app.buttons["story-save-errcmt"].firstMatch
+        waitForLabel("Save", on: bookmark)
+        bookmark.tap()
+        let failure = app.alerts["Couldn’t Update Saved Stories"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 20))
+        addScreenshot(named: "Failed save with retry")
+        failure.buttons["Retry"].tap()
+        XCTAssertTrue(failure.waitForExistence(timeout: 20))
+        failure.buttons["Cancel"].tap()
+        waitForLabel("Save", on: bookmark)
+    }
+
     func testStorySaveAndUnhideAfterAnotherClientChangesState() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         let original = try storyActionState()

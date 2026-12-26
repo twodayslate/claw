@@ -17,6 +17,7 @@ public class ObservableActiveSheet: ObservableObject {
 
 struct StoryListCellView: View {
     var story: NewestStory
+    @EnvironmentObject private var session: LobstersSession
     @Environment(Settings.self) var settings
     @Environment(\.storySelection) private var storySelection
     @Environment(\.highlightsStorySelection) private var highlightsStorySelection
@@ -40,7 +41,7 @@ struct StoryListCellView: View {
                     label: { EmptyView() }
                 )
             }
-            StoryCell(story: story)
+            StoryCell(story: story, isSaved: session.isSaved(story) == true)
                 .padding([.horizontal]).padding([.vertical], settings.layout > .compact ? 8.0 : 4.0)
                 .background {
                     if isSelected {
@@ -53,7 +54,6 @@ struct StoryListCellView: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .contextMenu { shareMenu }
                 .sheet(item: $activeSheet) { item in
                     switch item {
                     case .share(let url):
@@ -65,7 +65,7 @@ struct StoryListCellView: View {
         }
         .accessibilityIdentifier("story-row-\(story.short_id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .storySwipeActions(story)
+        .storyActions(story) { shareMenu }
         .onTapGesture(count: 1, perform: {
             if let profileSheetNavigation {
                 profileSheetNavigation.open(.story(story))

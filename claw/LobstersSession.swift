@@ -72,7 +72,17 @@ final class LobstersSession: ObservableObject {
         }
     }
 
-    @Published private(set) var state: State = .checking
+    @Published private(set) var state: State = .checking {
+        didSet {
+            let account = isAuthenticated ? username : nil
+            guard savedStories?.username != account else { return }
+            savedStories?.invalidateContent()
+            savedStories = account.map { SavedStoriesFetcher(username: $0, pageLoader: pageLoader) }
+            confirmedSaves.removeAll()
+        }
+    }
+    private var savedStories: SavedStoriesFetcher?
+    @Published private var confirmedSaves: [String: StoryInteractionConfirmation] = [:]
     @Published private(set) var avatarURL: URL?
     @Published private(set) var avatarImage: UIImage?
     @Published private(set) var activeAction: Action?
@@ -379,6 +389,31 @@ final class LobstersSession: ObservableObject {
         let confirmedAt: Date
     }
 
+    func savedStories(forProfile username: String?) -> SavedStoriesFetcher? {
+        guard let username, let savedStories,
+              savedStories.username.caseInsensitiveCompare(username) == .orderedSame else { return nil }
+        return savedStories
+    }
+
+    /// A menu and a swipe may be on different copies of the same story.
+    /// Prefer a successful action until this copy has a newer server response.
+    func isSaved(_ story: some GenericStory) -> Bool? {
+        guard let savedStories else { return nil }
+        let state = story.swipeState
+        if let change = confirmedSaves[story.short_id],
+           state.saved == nil || (state.requestStartedAt ?? .distantPast) <= change.confirmedAt {
+            return change.enabled
+        }
+        // Public feed rows can outlive an account switch while refreshing.
+        guard let started = state.requestStartedAt, started >= savedStories.signedInAt else { return nil }
+        return state.saved
+    }
+
+    fileprivate func confirmSave(shortID: String, change: StoryInteractionConfirmation) {
+        confirmedSaves[shortID] = change
+        savedStories?.confirm(shortID: shortID, saved: change.enabled)
+    }
+
     /// Apply the displayed state; neutral labels without account state still toggle the webpage.
     func performStoryInteraction(_ interaction: StoryInteraction, desiredState: Bool?,
                                  shortID: String, commentsURL: URL?) async throws -> StoryInteractionConfirmation {
@@ -417,6 +452,9 @@ final class LobstersSession: ObservableObject {
             }
             guard isCurrentSession(generation) else { throw SessionError.signedOut }
             let confirmation = StoryInteractionConfirmation(enabled: desired, confirmedAt: Date())
+            if interaction == .save, let username {
+                coordinator.didSave(shortID: shortID, change: confirmation, username: username)
+            }
             try await confirmStoryInteraction(interaction, shortID: shortID, enabled: desired,
                                               generation: generation)
             return confirmation
@@ -1382,6 +1420,13 @@ final class LobstersSessionCoordinator {
             await session.applyCoordinatedSignOut(
                 completeWaiters: session !== source
             )
+        }
+    }
+
+    func didSave(shortID: String, change: LobstersSession.StoryInteractionConfirmation, username: String) {
+        compactSessions()
+        for session in sessions.compactMap(\.value) where session.isAuthenticated && session.username == username {
+            session.confirmSave(shortID: shortID, change: change)
         }
     }
 

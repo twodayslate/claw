@@ -39,10 +39,12 @@ struct StorySwipeConfirmations: Equatable {
     }
 }
 
-@available(iOS 27.0, *)
-private struct StorySwipeActions<S: GenericStory>: ViewModifier {
+private struct StoryActions<S: GenericStory, Share: View>: ViewModifier {
     let story: S
+    let isHeader: Bool
+    @ViewBuilder let share: () -> Share
     let allowsAccountActions: Bool
+    let isVoting: Bool
     let voteAction: (() -> Void)?
     @EnvironmentObject private var session: LobstersSession
     @EnvironmentObject private var store: StoreKitModel
@@ -51,18 +53,81 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
     @State private var sharedURL: URL?
     @State private var error: Error?
 
-    private var state: StorySwipeState { confirmations.resolving(story.swipeState) }
+    private struct SaveFailure {
+        let error: Error
+        let desiredState: Bool?
+    }
+
+    @State private var saveFailure: SaveFailure?
+
+    private var state: StorySwipeState {
+        var state = confirmations.resolving(story.swipeState)
+        state.saved = session.isSaved(story)
+        return state
+    }
+
+    private var canUseAccountActions: Bool {
+        allowsAccountActions && store.owned && session.isAuthenticated
+    }
+
+    private var saveButton: some View {
+        Button(title(.save), systemImage: state.saved == true ? "bookmark.fill" : "bookmark") {
+            perform(.save)
+        }
+        .disabled(!isEnabled(.save))
+        .accessibilityIdentifier("story-save-\(story.short_id)")
+    }
+
+    @ViewBuilder
+    private func controls(_ content: Content) -> some View {
+        let menu = content.contextMenu {
+            if canUseAccountActions { saveButton }
+            share()
+        }
+        if isHeader {
+            menu.toolbar {
+                if canUseAccountActions {
+                    ToolbarItem(placement: .topBarTrailing) { saveButton }
+                }
+            }
+        } else {
+            menu
+        }
+    }
+
+    @ViewBuilder
+    private func gestures(_ content: Content) -> some View {
+        if #available(iOS 27.0, *) {
+            controls(content)
+                .modifier(ConfiguredSwipeActions(preferences: SwipePreferences(scope: .stories),
+                    title: title, isEnabled: isEnabled, perform: perform, requiresSignIn: requiresSignIn))
+        } else {
+            controls(content)
+        }
+    }
 
     func body(content: Content) -> some View {
-        content
-            .modifier(ConfiguredSwipeActions(preferences: SwipePreferences(scope: .stories),
-                title: title, isEnabled: isEnabled, perform: perform, requiresSignIn: requiresSignIn))
+        gestures(content)
             .sheet(item: $sharedURL) { ShareSheet(activityItems: [$0]) }
             .errorAlert(error: $error)
+            .alert("Couldn’t Update Saved Stories", isPresented: Binding(
+                get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } }
+            ), presenting: saveFailure) { failure in
+                Button("Retry") {
+                    guard isEnabled(.save) else { return }
+                    submit(.save, desiredState: failure.desiredState)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { failure in
+                Text(failure.error.localizedDescription)
+            }
             .onChange(of: story.swipeState) { _, state in confirmations.reconcile(with: state) }
             // A refresh can reach the model before the action's Task resumes.
             .onChange(of: confirmations) { confirmations.reconcile(with: story.swipeState) }
-            .onChange(of: session.username) { confirmations = StorySwipeConfirmations() }
+            .onChange(of: session.username) {
+                confirmations = StorySwipeConfirmations()
+                saveFailure = nil
+            }
     }
 
     private func title(_ action: SwipeAction) -> LocalizedStringKey {
@@ -86,7 +151,7 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
     private func isEnabled(_ action: SwipeAction) -> Bool {
         switch action {
         case .vote, .save, .hide:
-            allowsAccountActions && store.owned && session.isAuthenticated && session.activeAction == nil && !pendingAction
+            canUseAccountActions && !isVoting && session.activeAction == nil && !pendingAction
         case .shareLobsters, .shareStory, .shareCache:
             shareURL(action) != nil
         default: false
@@ -120,31 +185,41 @@ private struct StorySwipeActions<S: GenericStory>: ViewModifier {
         case .save: desiredState = state.saved.map { !$0 }
         case .hide: desiredState = state.hidden.map { !$0 }
         }
+        submit(interaction, desiredState: desiredState)
+    }
+
+    private func submit(_ interaction: LobstersSession.StoryInteraction, desiredState: Bool?) {
+        let account = session.username
         pendingAction = true
         Task {
             defer { pendingAction = false }
+            guard account == session.username else { return }
             do {
                 let confirmation = try await session.performStoryInteraction(interaction, desiredState: desiredState,
                     shortID: story.short_id, commentsURL: URL(string: story.comments_url))
-                confirmations.confirm(interaction, enabled: confirmation.enabled, confirmedAt: confirmation.confirmedAt)
+                if interaction != .save {
+                    confirmations.confirm(interaction, enabled: confirmation.enabled, confirmedAt: confirmation.confirmedAt)
+                }
             } catch is CancellationError {
                 return
             } catch {
-                self.error = error
+                guard account == session.username else { return }
+                if interaction == .save {
+                    saveFailure = SaveFailure(error: error, desiredState: desiredState)
+                } else {
+                    self.error = error
+                }
             }
         }
     }
 }
 
 extension View {
-    @ViewBuilder
-    func storySwipeActions<S: GenericStory>(_ story: S, allowsAccountActions: Bool = true,
-                                            voteAction: (() -> Void)? = nil) -> some View {
-        if #available(iOS 27.0, *) {
-            modifier(StorySwipeActions(story: story, allowsAccountActions: allowsAccountActions,
-                voteAction: voteAction))
-        } else {
-            self
-        }
+    func storyActions<S: GenericStory, Share: View>(
+        _ story: S, isHeader: Bool = false, allowsAccountActions: Bool = true,
+        isVoting: Bool = false, voteAction: (() -> Void)? = nil, @ViewBuilder share: @escaping () -> Share
+    ) -> some View {
+        modifier(StoryActions(story: story, isHeader: isHeader, share: share,
+            allowsAccountActions: allowsAccountActions, isVoting: isVoting, voteAction: voteAction))
     }
 }

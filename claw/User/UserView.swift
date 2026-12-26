@@ -29,6 +29,7 @@ struct UserView: View {
     
     @Environment(Settings.self) var settings
     @EnvironmentObject var urlToOpen: ObservableURL
+    @EnvironmentObject private var session: LobstersSession
 
     private enum Layout {
         static let profileAvatarSize: CGFloat = 100
@@ -53,7 +54,20 @@ struct UserView: View {
     }
     
     var body: some View {
-        ScrollView {
+        ScrollViewReader { proxy in
+            profile.onChange(of: activity) {
+                if activity == .saved {
+                    withAnimation { proxy.scrollTo("user-activity-picker", anchor: .top) }
+                }
+            }
+        }
+    }
+
+    private var profile: some View {
+        let saved = session.savedStories(forProfile: username)
+        // Signing out can remove the selected segment while the profile stays open.
+        let selection: Binding<UserActivity> = activity == .saved && saved == nil ? .constant(.stories) : $activity
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if let user = self.user {
                     HStack {
@@ -94,20 +108,27 @@ struct UserView: View {
                     )
                 }
 
-                Picker("Activity", selection: $activity) {
+                Picker("Activity", selection: selection) {
                     Text("Stories").tag(UserActivity.stories)
                     Text("Comments").tag(UserActivity.comments)
+                    if saved != nil {
+                        Text("Saved").tag(UserActivity.saved)
+                    }
                 }
                 .pickerStyle(.segmented)
                 .padding()
                 .accessibilityIdentifier("user-activity-picker")
+                .id("user-activity-picker")
 
-                UserActivityView(stories: stories, comments: comments, activity: activity,
-                                 error: $error)
+                UserActivityView(stories: stories, comments: comments, saved: saved,
+                                 activity: selection.wrappedValue, error: $error)
 
             }
         }
         .clawSwipeActionsContainer()
+        .onChange(of: saved?.username) {
+            if activity == .saved { activity = .stories }
+        }
         .accessibilityIdentifier("user-profile-scroll")
         .onScrollGeometryChange(for: CGFloat.self, of: { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
@@ -181,6 +202,7 @@ struct UserView: View {
                 switch activity {
                 case .stories: try await stories.loadIfEmpty()
                 case .comments: try await comments.loadIfEmpty()
+                case .saved: try? await saved?.loadIfEmpty()
                 }
             } catch is CancellationError {
                 return
@@ -189,17 +211,22 @@ struct UserView: View {
             }
         }
         .refreshable {
-            await loadProfile()
-            do {
-                switch activity {
-                case .stories: try await stories.reload()
-                case .comments: try await comments.reload()
+            // The refresh control can disappear as the profile changes height.
+            // Keep the requested activity refresh alive through that transition.
+            await Task {
+                do {
+                    switch activity {
+                    case .stories: try await stories.reload()
+                    case .comments: try await comments.reload()
+                    case .saved: try? await saved?.reload()
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    self.error = error
                 }
-            } catch is CancellationError {
-                return
-            } catch {
-                self.error = error
-            }
+                await loadProfile()
+            }.value
         }
         .errorAlert(error: $error)
         // this is necessary until multiple sheets can be displayed at one time. See #22

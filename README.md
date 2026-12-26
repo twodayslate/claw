@@ -178,6 +178,18 @@ The native loader and WebKit document navigations share process-local pacing
 and HTTP 429 cooldown handling. Profile images, WebKit subresources, and the widget's separate
 process are not covered by a single global request budget.
 
+### Saved stories
+
+Sign in to Lobsters with a supporter account, tap your username in
+**Settings**, then choose **Saved** beside **Stories** and **Comments**.
+Only your own profile shows Saved.
+Tap the bookmark in a discussion or press and hold a story and choose
+**Save** or **Unsave**. Both controls work on iOS 26 and later.
+
+Saved uses the same list as Lobsters on the web. Tap a story to open its
+discussion, scroll to load more, or pull down to refresh after saving on
+another device. Signing out clears the list from Claw.
+
 ### Swipe gestures (iOS 27 and later)
 
 Open **Settings → Layout → Gestures**, select **Stories** or **Comments**, and

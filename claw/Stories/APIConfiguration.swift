@@ -140,6 +140,10 @@ final class APIConfiguration: Sendable {
         return url(path: "/newest/page/\(page)")
     }
 
+    func savedWebpageURL(page: Int = 1) -> URL {
+        url(path: page <= 1 ? "/saved" : "/saved/page/\(page)")
+    }
+
     func tagStoryWebpageURL(tags: [String], page: Int = 1) -> URL {
         let tagPath = tags.joined(separator: ",")
         if page <= 1 {
