@@ -2,7 +2,8 @@
 abort "This fixture is only for local development" unless Rails.env.development?
 
 user = User.find_by!(username: "test")
-user.update!(about: "Claw native profile destination.")
+user.update!(about: "Claw native profile destination.",
+  invited_by_user: User.find_by!(username: "System"))
 tag = Tag.find_by!(tag: "test")
 base = ENV.fetch("LOBSTERS_BASE_URL")
 uri = URI.parse(base)

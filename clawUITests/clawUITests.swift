@@ -1024,16 +1024,20 @@ class clawUITests: XCTestCase {
             if empty.waitForExistence(timeout: 8) { break }
         }
         XCTAssertTrue(empty.exists)
-        selectTab("Hottest", in: app)
-        XCTAssertTrue(row.waitForExistence(timeout: 15))
-        scroll(app.scrollViews.firstMatch, untilHittable: row)
-        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'via System'")).firstMatch.tap()
+        // The tag filter can also remove this story from Hottest. Follow the
+        // profile's inviter link without relaunching the app and its session.
+        let inviter = app.buttons["Invited by System"]
+        for _ in 0..<8 where !inviter.isHittable { scrollView.swipeDown() }
+        XCTAssertTrue(inviter.waitForExistence(timeout: 10))
+        inviter.tap()
         XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
         let title = app.staticTexts.matching(identifier: "story-row-\(storyID)")
             .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        // Profile rows are lazy; reveal the activity section before waiting
+        // for this row to appear in the accessibility tree.
         scroll(app.scrollViews["user-profile-scroll"].firstMatch, untilHittable: title)
+        XCTAssertTrue(title.waitForExistence(timeout: 20))
         title.press(forDuration: 1.2)
         let action = app.buttons["story-save-\(storyID)"].firstMatch
         XCTAssertTrue(action.waitForExistence(timeout: 10))
@@ -1179,7 +1183,7 @@ class clawUITests: XCTestCase {
         app.buttons["Close"].tap()
         try openLocalStory(storyID, in: app)
         _ = waitForVote(upvoted: !originalVote.upvoted)
-        reveal()
+        reveal(saveLabel: "Unsave", hideLabel: "Hide")
         captureGesture("Reopened story — server saved \(persisted.saved), hidden \(persisted.hidden)", in: app)
         XCTAssertTrue(persisted.saved, "Save must persist after another client unsaves the story")
         XCTAssertFalse(persisted.hidden, "Unhide must persist after another client hides the story")
