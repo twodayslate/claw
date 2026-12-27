@@ -1195,7 +1195,9 @@ class clawUITests: XCTestCase {
             _ = try self.storyActionState(saved: original.saved, hidden: original.hidden, loseSaveResponse: false)
         }
         _ = try storyActionState(saved: false, hidden: false, loseSaveResponse: true)
-        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
+        // Start outside the feed so it cannot supply the answer before the
+        // profile resolves its neutral action from the authenticated form.
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString, "-contentViewSelection", "Settings"]
         app.launch()
         signInToLocalLobstersIfNeeded(app)
         app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))

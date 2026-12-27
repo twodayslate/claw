@@ -151,7 +151,7 @@ extension NewestStory {
             }
             user_upvoted = enabled
         case .save:
-            user_saved = enabled
+            break // Private bookmark state belongs to the signed-in account.
         case .hide:
             user_hidden = enabled
         }

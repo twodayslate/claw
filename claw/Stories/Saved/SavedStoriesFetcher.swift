@@ -1,6 +1,6 @@
 import Foundation
 
-/// Owned by one signed-in session. Private pages never enter the shared feed caches.
+/// Owned by one signed-in account. Private pages never enter the shared feed caches.
 @MainActor
 final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
     let username: String

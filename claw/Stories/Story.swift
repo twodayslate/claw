@@ -37,7 +37,7 @@ struct Story: GenericStory, Codable, Hashable, Identifiable {
     var user_saved: Bool? = nil
     var user_hidden: Bool? = nil
     var swipeStateRequestStartedAt: Date? = nil
-    var mergedSubmissionIDs: [String]? = nil
+    var isMerged: Bool? = nil
 
     var swipeState: StorySwipeState {
         StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden,

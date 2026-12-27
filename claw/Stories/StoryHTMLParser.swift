@@ -73,12 +73,12 @@ struct StoryHTMLParser {
             return storyID == fields.shortID && parentID == nil
         }
 
-        // A merged discussion contains a save form for each submission.
-        // Keep those IDs so changes in another tab can update this header.
-        let submissions = try storyElement.select("form.saver").array().compactMap {
-            try LobstersHTMLParser.bookmark(from: $0)?.id
+        // A discussion can split later. Only retain the hint that its state
+        // may need to be checked, never a mapping between submissions.
+        let merged = try storyElement.select("form.saver").array().contains {
+            guard let bookmark = try LobstersHTMLParser.bookmark(from: $0) else { return false }
+            return bookmark.id != fields.shortID
         }
-        let merged = submissions.filter { $0 != fields.shortID }
 
         return Story(
             short_id: fields.shortID,
@@ -103,7 +103,7 @@ struct StoryHTMLParser {
             can_comment: canComment,
             user_saved: storyElement.hasClass("saved"),
             user_hidden: storyElement.hasClass("hidden"),
-            mergedSubmissionIDs: merged.isEmpty ? nil : merged
+            isMerged: merged
         )
     }
 

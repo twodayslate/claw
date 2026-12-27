@@ -49,22 +49,21 @@ class clawTests: XCTestCase {
     func testStorySwipeConfirmationsSurviveUnrelatedModelChanges() {
         var confirmations = StorySwipeConfirmations()
         var model = StorySwipeState(upvoted: false, saved: false, hidden: false)
-        confirmations.confirm(.save, enabled: true)
         confirmations.confirm(.hide, enabled: true)
 
-        // A native vote updates optimistically while the save/hide refresh is pending.
+        // A native vote updates optimistically while the hide refresh is pending.
         model.upvoted = true
         confirmations.reconcile(with: model)
         XCTAssertEqual(confirmations.resolving(model),
-            StorySwipeState(upvoted: true, saved: true, hidden: true))
+            StorySwipeState(upvoted: true, saved: false, hidden: true))
 
-        // A failed vote may roll back without discarding either completed action.
+        // A failed vote may roll back without discarding the completed hide.
         model.upvoted = false
         confirmations.reconcile(with: model)
         XCTAssertEqual(confirmations.resolving(model),
-            StorySwipeState(upvoted: false, saved: true, hidden: true))
+            StorySwipeState(upvoted: false, saved: false, hidden: true))
 
-        // Saved catches up first; only that confirmation should be released.
+        // Changes to the bookmark must leave Hide intact.
         model.saved = true
         confirmations.reconcile(with: model)
         model.saved = false
@@ -86,11 +85,11 @@ class clawTests: XCTestCase {
         confirmations.confirm(.save, enabled: false)
         confirmations.confirm(.hide, enabled: false)
         XCTAssertEqual(confirmations.resolving(model),
-            StorySwipeState(upvoted: false, saved: false, hidden: false))
+            StorySwipeState(upvoted: false, saved: true, hidden: false), "Swipe state must defer to the bookmark store")
         model = StorySwipeState()
         confirmations.reconcile(with: model)
         XCTAssertEqual(confirmations.resolving(model),
-            StorySwipeState(upvoted: false, saved: false, hidden: false))
+            StorySwipeState(upvoted: false, saved: nil, hidden: false))
 
         model = StorySwipeState(upvoted: false, saved: false, hidden: false)
         confirmations.reconcile(with: model)
@@ -126,7 +125,7 @@ class clawTests: XCTestCase {
                                        requestStartedAt: Date(timeIntervalSince1970: 100))
             // A response begun before the actions can arrive after they finish.
             confirmations.reconcile(with: model)
-            XCTAssertEqual(confirmations.resolving(model).saved, enabled)
+            XCTAssertEqual(confirmations.resolving(model).saved, model.saved)
             XCTAssertEqual(confirmations.resolving(model).hidden, enabled)
             XCTAssertEqual(confirmations.resolving(model).upvoted, enabled)
             // The next successful request returns the same Boolean values after
@@ -143,10 +142,10 @@ class clawTests: XCTestCase {
         let model = StorySwipeState(upvoted: false, saved: false, hidden: false,
                                    requestStartedAt: Date(timeIntervalSince1970: 200))
         // A refresh may publish between webpage confirmation and the caller resuming.
-        confirmations.confirm(.save, enabled: true, confirmedAt: Date(timeIntervalSince1970: 100))
+        confirmations.confirm(.vote, enabled: true, confirmedAt: Date(timeIntervalSince1970: 100))
         confirmations.confirm(.hide, enabled: true, confirmedAt: Date(timeIntervalSince1970: 300))
         confirmations.reconcile(with: model)
-        XCTAssertEqual(confirmations.resolving(model).saved, false)
+        XCTAssertEqual(confirmations.resolving(model).upvoted, false)
         XCTAssertEqual(confirmations.resolving(model).hidden, true, "The same response predates the later Hide")
         var optimistic = model
         optimistic.upvoted = true

@@ -24,6 +24,7 @@ struct StorySwipeState: Equatable {
 
 protocol GenericStory: Codable, Hashable, Identifiable {
     var swipeState: StorySwipeState { get }
+    var isMerged: Bool? { get }
     var id: String { get }
     var short_id: String { get }
     var short_id_url: String { get }
