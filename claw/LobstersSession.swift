@@ -95,7 +95,10 @@ final class LobstersSession: ObservableObject {
         var isMerged = false
     }
     @Published private var savedStates: [String: SavedState] = [:]
-    private var lastMergedSave = Date.distantPast
+    private var lastMergedSave = Date.distantPast {
+        didSet { checkedSubmissionIDs.removeAll() }
+    }
+    private var checkedSubmissionIDs = Set<String>()
     @Published private(set) var mergedBookmarksChangedAt: Date? {
         didSet {
             for check in mergedPageChecks.values { check.cancel() }
@@ -543,14 +546,19 @@ final class LobstersSession: ObservableObject {
         if knownMerge {
             candidates = bookmarkPages(for: row, desiredState: nil)
         } else {
-            // A retained headline outside the token page may also have just merged.
-            // Check its original page once, without looking up individual authors.
-            guard revision == lastMergedSave, let page = row.listPage, row.isMerged == false,
-                  let started = row.swipeStateRequestStartedAt, started < revision,
-                  (savedStates[row.id]?.confirmedAt ?? .distantPast) < revision,
-                  mergedPageChecks[page] == nil else { return }
-            if case .newest = page { return }
-            candidates = [page]
+            // A merge can postdate both the headline and the submission in Newest.
+            guard let page = row.listPage, row.isMerged == false,
+                  let started = row.swipeStateRequestStartedAt, started < lastMergedSave,
+                  (savedStates[row.id]?.confirmedAt ?? .distantPast) < lastMergedSave,
+                  !checkedSubmissionIDs.contains(row.id) else { return }
+            if case .newest = page {
+                // Recheck the author's submissions without moving the Last Read divider.
+                guard let author = row.submitterPage else { return }
+                candidates = [author]
+            } else {
+                guard mergedPageChecks[page] == nil else { return }
+                candidates = [page]
+            }
         }
         guard let username, let generation = try? authenticatedGeneration(),
               let cookie = try? credentialStore.loadCookie(for: baseURL),
@@ -564,7 +572,12 @@ final class LobstersSession: ObservableObject {
                                       generation: generation, revision: revision)
             }
             mergedPageChecks[page] = check
-            guard let pagination = await check.value, knownMerge, needsMergedBookmarkCheck(row) else { return }
+            guard let pagination = await check.value else { return }
+            if knownMerge {
+                guard needsMergedBookmarkCheck(row) else { return }
+            } else if checkedSubmissionIDs.contains(row.id) {
+                return
+            }
             next = nextBookmarkPage(for: row, after: page, pagination: pagination) ?? pages.next()
         }
     }
@@ -576,6 +589,9 @@ final class LobstersSession: ObservableObject {
             try Task.checkCancellation()
             let bookmarks = try await loadBookmarks(on: page, username: username, cookie: cookie)
             guard isCurrentSession(generation), revision == mergedBookmarksChangedAt else { return nil }
+            // One page can settle several visible rows, including ordinary submissions.
+            // Only the merged rows below need a bookmark update.
+            checkedSubmissionIDs.formUnion(bookmarks.saved.keys)
             guard !bookmarks.merged.isEmpty else { return bookmarks.pagination }
             var states = savedStates
             for id in bookmarks.merged {
@@ -603,16 +619,22 @@ final class LobstersSession: ObservableObject {
             let next = StoryListPage.hidden(number + 1)
             return nextPath == next.url.path ? next : nil
         }
+        guard case .submitted(let user, let number) = page else { return nil }
+        let next = StoryListPage.submitted(user, number + 1)
+        // Ranked feeds don't tell us how deep the story is in its author's history.
+        // A profile row itself already has an explicit set of neighboring pages.
+        if case .submitted = story.listPage { return nil }
+        guard case .newest(let depth) = story.listPage else {
+            return nextPath == next.url.path ? next : nil
+        }
         // Allow one page of movement beyond the original Newest page. Tag filters
         // can push a story deeper into the unfiltered profile, so keep going if
         // even the last submission on this page is as recent as the target.
-        guard case .newest(let depth) = story.listPage,
-              case .submitted(let user, let number) = page else { return nil }
         if number > depth {
             guard let last = pagination.lastSubmittedAt, let target = story.submittedAt,
                   last >= target else { return nil }
         }
-        return .submitted(user, number + 1)
+        return next
     }
 
     /// Ranking changes and new submissions can move a retained story across
@@ -631,8 +653,7 @@ final class LobstersSession: ObservableObject {
             pages.append(page(number + 1))
             if number > 1 { pages.append(page(number - 1)) }
         }
-        let user = story.submitter_user
-        var authorFallback: StoryListPage? = user.isEmpty || user.contains("/") ? nil : .submitted(user, 1)
+        var authorFallback = story.submitterPage
         switch source {
         case .hottest(let number): nearby(number, StoryListPage.hottest)
         case .tag(let tags, let number): nearby(number) { .tag(tags, $0) }

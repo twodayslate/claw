@@ -3016,6 +3016,80 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testRetainedNewestDiscoversMergeThroughSharedSubmitterPages() async throws {
+        try await withBookmarkSession { session, _ in
+            var sub = NewestStory.placeholder
+            sub.short_id = "sub"
+            sub.listPage = .newest(1)
+            sub.submitter_user = "test"
+            sub.isMerged = false
+            sub.user_saved = false
+            sub.swipeStateRequestStartedAt = Date()
+            var ordinary = sub
+            ordinary.short_id = "ordinary"
+            var older = sub
+            older.short_id = "older"
+            older.listPage = .newest(2)
+            var headline = sub
+            headline.short_id = "lead"
+            headline.listPage = .hottest(1)
+            headline.isMerged = true
+
+            var saved = false
+            var paths: [String] = []
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                let path = url.path == "/" ? "" : url.path
+                paths.append(path)
+                let body: String
+                if request.httpMethod == "POST" {
+                    saved = path.hasSuffix("/save")
+                    body = #"{"saved":\#(saved)}"#
+                } else {
+                    let id: String
+                    var extra = ""
+                    switch path {
+                    case "": id = "lead"
+                    case "/~test/stories":
+                        id = "sub"
+                        extra = """
+                        <li id="story_ordinary"><form class="saver" action="/stories/ordinary/save"></form></li>
+                        <a rel="next" href="/~test/stories/page/2">Next</a>
+                        """
+                    case "/~test/stories/page/2": id = "older"
+                    default:
+                        XCTFail("Unexpected lookup \(path)")
+                        throw URLError(.badURL)
+                    }
+                    body = """
+                    <meta name="csrf-token" content="token"><body data-username="alice">
+                    <li id="story_\(id)"><span class="merge">merged</span>
+                    <form class="saver" action="/stories/\(id)/\(saved ? "unsave" : "save")"></form></li>
+                    \(extra)</body>
+                    """
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+
+            await session.refreshMergedBookmarks(for: sub)
+            XCTAssertTrue(paths.isEmpty)
+            for desired in [true, false] {
+                paths.removeAll()
+                try await session.saveFromList(headline, desiredState: desired)
+                await session.refreshMergedBookmarks(for: ordinary)
+                await session.refreshMergedBookmarks(for: sub)
+                XCTAssertEqual(session.isSaved(sub), desired)
+                XCTAssertEqual(session.isSaved(ordinary), false)
+                XCTAssertEqual(paths, ["", "/stories/lead/\(desired ? "save" : "unsave")", "/~test/stories"])
+                await session.refreshMergedBookmarks(for: older)
+                await session.refreshMergedBookmarks(for: older)
+                XCTAssertEqual(session.isSaved(older), desired)
+                XCTAssertEqual(paths.dropFirst(3), ["/~test/stories/page/2"])
+            }
+        }
+    }
+
+    @MainActor
     func testListBookmarksRequireTheCurrentAccountAndConfirmedState() async throws {
         try await withBookmarkSession { session, _ in
             let base = APIConfiguration.shared.baseURL
@@ -3126,8 +3200,11 @@ extension WebpageFetcherTests {
                 (.submitted("test", 2), true, "unsave", ["/hidden", "/hidden/page/2", "/hidden/page/3"]),
                 (.hottest(1), nil, "save", ["", "/page/2"]),
                 (.hottest(2), nil, "unsave", ["/page/2", "/page/3", ""]),
+                (.hottest(1), nil, "unsave", ["", "/page/2", first, second]),
                 (.tag(["ios"], 2), nil, "save", ["/t/ios/page/2", "/t/ios/page/3", "/t/ios"]),
+                (.tag(["ios"], 1), nil, "save", ["/t/ios", "/t/ios/page/2", first, second, third]),
                 (.saved(1), nil, "unsave", ["/saved", "/saved/page/2"]),
+                (.saved(1), nil, "unsave", ["/saved", "/saved/page/2", first, second]),
                 (.newest(2), nil, "save", [first, second]),
                 (.newest(3), nil, "unsave", [first, second, third]),
                 (.newest(1), nil, "save", [first, second, third]),
@@ -3156,9 +3233,10 @@ extension WebpageFetcherTests {
                         let filtered = scenario.page == .newest(1)
                         let timestamp = scenario.lookups.contains(third) ? "1700000000" : "1500000000"
                         let byline = filtered ? #"<span class="byline"><time data-at-unix="\#(timestamp)"></time></span>"# : ""
-                        var next = path == first || (path == second && (filtered || scenario.lookups.contains(third)))
-                            ? #"<a rel="next" href="/unused">Next</a>"# : ""
-                        if path.hasPrefix("/hidden") {
+                        var next = ""
+                        if path == first || (path == second && (filtered || scenario.lookups.contains(third))) {
+                            next = #"<a rel="next" href="\#(path == first ? second : third)">Next</a>"#
+                        } else if path.hasPrefix("/hidden") {
                             let number = path == "/hidden" ? 1 : Int(url.lastPathComponent)!
                             next = #"<a rel="next" href="/hidden/page/\#(number + 1)">Next</a>"#
                         }

@@ -55,6 +55,11 @@ struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
     var listPage: StoryListPage? = nil
     var isMerged: Bool? = nil
 
+    var submitterPage: StoryListPage? {
+        guard !submitter_user.isEmpty, !submitter_user.contains("/") else { return nil }
+        return .submitted(submitter_user, 1)
+    }
+
     var swipeState: StorySwipeState {
         StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden,
                         requestStartedAt: swipeStateRequestStartedAt)
