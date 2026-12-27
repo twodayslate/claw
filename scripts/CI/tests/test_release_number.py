@@ -51,7 +51,7 @@ class ReleaseNumberTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 output = self.output.read_text()
                 self.assertIn(f"build_number={expected}\n", output)
-                self.assertIn("https://github.com/twodayslate/claw/actions/runs/123", output)
+                self.assertNotIn("notes<<", output)  # A separate step reads the upload history.
 
     def test_api_failure_does_not_emit_a_number_even_with_parseable_output(self):
         result = self.run_step("49", status=23)

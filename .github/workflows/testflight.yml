@@ -18,20 +18,7 @@ env:
 
 jobs:
   validate:
-    name: Validate release configuration
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Validate workflow and shell scripts
-        run: |
-          # actionlint 1.7.12 predates concurrency.queue (rhysd/actionlint#657).
-          docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color \
-            -ignore '^unexpected key "queue" for "concurrency" section\.'
-          bash -n scripts/CI/prepare-xcode.sh
-          python3 -B -m unittest discover -s scripts/CI/tests -v
-      - name: Validate export options
-        run: python3 -c 'import plistlib; plistlib.load(open("Configuration/TestFlightExportOptions.plist", "rb"))'
+    uses: ./.github/workflows/ci-checks.yml
 
   testflight:
     name: Publish to TestFlight
@@ -42,6 +29,9 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 60
     environment: testflight
+    permissions:
+      contents: read
+      actions: read
     env:
       APPSTORE_APP_ID: "1531645542"
       APPSTORE_API_KEY_ID: ${{ vars.APPSTORE_API_KEY_ID }}
@@ -64,6 +54,23 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Generate TestFlight release notes
+        id: release-notes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/CI/testflight_notes.py
+
+      - name: Save TestFlight release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        continue-on-error: true
+        with:
+          name: testflight-release-notes
+          path: results/testflight-release-notes/*.txt
+          if-no-files-found: error
+          overwrite: true
 
       - name: Use configured Xcode
         id: xcode
@@ -114,7 +121,7 @@ jobs:
         with:
           version: 7.17.0
 
-      - name: Set TestFlight build number and release notes
+      - name: Set TestFlight build number
         id: release
         shell: bash
         timeout-minutes: 5
@@ -137,12 +144,6 @@ jobs:
             exit 1
           fi
           echo "build_number=$number" >> "$GITHUB_OUTPUT"
-          {
-            echo 'notes<<CLAW_RELEASE_NOTES'
-            git log -1 --format='%h %s'
-            echo "Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo CLAW_RELEASE_NOTES
-          } >> "$GITHUB_OUTPUT"
 
       - name: Build signed IPA
         id: signed-build
@@ -167,7 +168,7 @@ jobs:
           issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
           api-key-id: ${{ env.APPSTORE_API_KEY_ID }}
           api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
-          release-notes: ${{ steps.release.outputs.notes }}
+          release-notes: ${{ steps.release-notes.outputs.notes }}
           # Info.plist declares encryption compliance; a duplicate API update fails.
           wait-for-processing: "true"
           backend: appstore-api
