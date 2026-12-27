@@ -75,17 +75,17 @@ class HistoryTests(unittest.TestCase):
         runs[2]["event"] = "pull_request"
         runs[3]["head_branch"] = "feature"
         runs[4]["event"] = "schedule"
-        runs[5]["head_sha"] = "0" * 40  # A release outside this commit's history.
+        runs[5]["head_sha"] = "0" * 40  # A missing revision with no upload.
         runs[-1]["head_sha"] = self.base
         api = FakeAPI(runs, {
-            5: [publish_job("skipped", "skipped")],
+            6: [], 5: [publish_job("skipped", "skipped")],
             4: [publish_job("cancelled", "cancelled")],
             3: [publish_job("failure", "failure")],
             2: [publish_job()],
         })
         self.assertEqual(notes.last_published_commit(api, self.current, self.head), self.base)
         self.assertEqual([path for path, _ in api.calls if path.endswith("/jobs")], [
-            "actions/runs/5/jobs", "actions/runs/4/jobs", "actions/runs/3/jobs", "actions/runs/2/jobs",
+            "actions/runs/6/jobs", "actions/runs/5/jobs", "actions/runs/4/jobs", "actions/runs/3/jobs", "actions/runs/2/jobs",
         ])
 
     def test_successful_upload_counts_when_later_step_fails_or_is_canceled(self):
@@ -147,6 +147,32 @@ class HistoryTests(unittest.TestCase):
         full = notes.commit_notes(base, current)
         self.assertIn("Canceled build", full)
         self.assertIn("Final change", full)
+
+    def test_latest_divergent_upload_excludes_only_its_reachable_history(self):
+        self.git("checkout", "-qb", "hotfix", self.base)
+        hotfix = self.commit("Released hotfix")
+        self.git("checkout", "-q", "main")
+        current = self.commit("Final change")
+        api = FakeAPI([run(9, self.head), run(8, hotfix)], {
+            9: [publish_job()], 8: [publish_job(completed="2026-12-26T14:00:00Z")],
+        })
+        base = notes.last_published_commit(api, run(10, current), current)
+        self.assertEqual(base, hotfix)
+        full = notes.commit_notes(base, current)
+        self.assertIn("Canceled build", full)
+        self.assertIn("Final change", full)
+        self.assertNotIn("Previously published", full)
+        self.assertNotIn("Released hotfix", full)
+
+    def test_missing_latest_upload_stops_instead_of_falling_back(self):
+        api = FakeAPI([run(9, "0" * 40), run(8, self.base)], {
+            9: [publish_job(completed="2026-12-26T15:00:00Z")], 8: [publish_job()],
+        })
+        with self.assertRaisesRegex(RuntimeError, "Cannot resolve the last TestFlight upload"):
+            notes.last_published_commit(api, self.current, self.head)
+        # A missing, superseded upload has no bearing on the current range.
+        api.jobs[8] = [publish_job(completed="2026-12-26T16:00:00Z")]
+        self.assertEqual(notes.last_published_commit(api, self.current, self.head), self.base)
 
     def test_current_run_retry_counts_only_prior_attempts(self):
         current = run(10, self.head, run_attempt=2)
@@ -282,6 +308,23 @@ class FormattingTests(unittest.TestCase):
         self.assertNotIn("\ufffd", result)
         self.assertIn("abc4567 Final commit", result)
         self.assertTrue(result.endswith("https://github.com/run"))
+
+    def test_hashes_before_count_when_subjects_cannot_fit(self):
+        url = "https://github.com/owner/app/actions/runs/123"
+        for count, width in ((300, 8), (250, 16), (500, 7)):
+            with self.subTest(count=count):
+                hashes = [f"{i:07x}" for i in range(count)]
+                hashes[-1] = "f" * width  # A longer unique abbreviation.
+                subjects = "\n".join(f"{short} Long release subject 🧪" for short in hashes)
+                with patch.object(notes, "git", return_value=subjects):
+                    result = notes.testflight_notes("x" * 4001, url, "HEAD")
+                body = result.split("\n\n", 1)[0]
+                if count == 500:
+                    self.assertTrue(body.startswith("500 commits."))
+                else:
+                    self.assertEqual(body.splitlines(), hashes)
+                self.assertTrue(result.endswith(url))
+                self.assertLessEqual(notes.units(result), notes.NOTES_LIMIT)
 
     def test_multiline_output_delimiter_cannot_collide_with_commit_body(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -63,7 +63,6 @@ def timestamp(value):
 
 
 def last_published_commit(api, current_run, head):
-    ancestors = set(git("rev-list", head, "--").splitlines())
     latest = None
     commits = set()
     # A rerun retains its original position in the run list. Check every
@@ -87,12 +86,6 @@ def last_published_commit(api, current_run, head):
         # https://docs.github.com/en/actions/reference/limits
         if latest and run.get("created_at") and timestamp(run["created_at"]) + timedelta(days=65) < latest:
             continue
-        if commit not in ancestors:
-            # An older revision can ship again after a descendant. In that
-            # direction the range is empty. Ignore unrelated histories.
-            if subprocess.run(["git", "merge-base", "--is-ancestor", head, commit],
-                              stderr=subprocess.DEVNULL).returncode != 0:
-                continue
         jobs = api.items(f"actions/runs/{run['id']}/jobs", "jobs", filter="all")
         for job in jobs:
             if job["name"] != PUBLISH_JOB:
@@ -111,7 +104,15 @@ def last_published_commit(api, current_run, head):
                     commits.add(commit)
     if len(commits) > 1:
         raise RuntimeError("Cannot order simultaneous TestFlight uploads of different commits.")
-    return next(iter(commits), None)
+    base = next(iter(commits), None)
+    if base:
+        # Select by upload time first. A divergent build can still share
+        # commits with HEAD. Never fall back to an older build on Git errors.
+        try:
+            git("rev-list", "--max-count=1", f"{base}..{head}", "--")
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"Cannot resolve the last TestFlight upload range {base}..{head}.") from error
+    return base
 
 
 def commit_notes(base, head):
@@ -135,19 +136,23 @@ def testflight_notes(full_notes, run_url, revision):
     # Retain later commits even if an early commit has a very long body.
     suffix = "\n\n[Shortened for TestFlight. See the testflight-release-notes artifact.]\n" + run_url
     budget = NOTES_LIMIT - units(suffix)
-    subjects = git("log", "--reverse", "--topo-order", "--format=%h %s", revision, "--").strip()
+    subjects = git("log", "--reverse", "--topo-order", "--abbrev=7", "--format=%h %s", revision, "--").strip()
     if units(subjects) > budget:
-        lines = subjects.splitlines()
+        lines = subjects.split("\n")
+        hashes = [line.partition(" ")[0] for line in lines]
         per_line = (budget + 1) // len(lines) - 1
-        if per_line >= 12:
-            # Leave room for a short hash and an ellipsis on every line.
+        # Git may extend an abbreviation to distinguish colliding prefixes.
+        # Never shorten the ID itself when making space for an ellipsis.
+        if per_line >= max(12, max(map(len, hashes)) + 4):
             subjects = "\n".join(
                 line if units(line) <= per_line else
                 line.encode("utf-16-le")[:2 * (per_line - 1)].decode("utf-16-le", errors="ignore") + "…"
                 for line in lines
             )
         else:
-            subjects = f"{len(lines)} commits. The complete list is in the Actions run."
+            subjects = "\n".join(hashes)
+            if units(subjects) > budget:
+                subjects = f"{len(lines)} commits. The complete list is in the Actions run."
     return subjects + suffix
 
 

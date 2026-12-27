@@ -60,14 +60,18 @@ What to Test includes the subjects and descriptions of commits since the last
 confirmed upload on `master`, including merged branches. Pushes and manual runs
 count only when the upload step succeeded. The most recent upload completion
 time across all attempts determines the previous build. If an older run ships
-again, the next release includes any changes missing from that build. A failed
-or canceled upload leaves its commits for the next build. Rebuilding the same
+again, the next release includes any changes missing from that build.
+This also applies when the histories diverge. If the most recent upload
+commit cannot be resolved, publishing stops. A failed or canceled upload
+leaves its commits for the next build. Rebuilding the same
 or an earlier revision reports no new commits. With no prior upload, the
 first build uses all available history.
 
 The notes include a link to the Actions run when space permits. Above the
 4,000 UTF-16 code unit limit, the workflow lists commit subjects and shortens
-them only if needed. The `testflight-release-notes` artifact contains the full
+them only if needed. If shortened subjects cannot fit, it keeps every
+abbreviated commit ID. Only when those IDs also exceed the limit does it
+show the count and link. The `testflight-release-notes` artifact contains the full
 messages and the submitted text when artifact storage is available.
 
 The upload waits for processing and makes the build available to the existing **App Store
