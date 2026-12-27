@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum UserActivity: Hashable {
-    case stories, comments
+    case stories, comments, saved
 }
 
 struct UserActivityView: View {
     @ObservedObject var stories: UserStoryFetcher
     @ObservedObject var comments: UserCommentFetcher
     @EnvironmentObject private var session: LobstersSession
+    let saved: SavedStoriesFetcher?
     let activity: UserActivity
     @Binding var error: Error?
 
@@ -55,6 +56,11 @@ struct UserActivityView: View {
                     ForEach(comments.items) { comment in
                         UserCommentRow(comment: comment)
                     }
+                }
+            case .saved:
+                if let saved {
+                    SavedStoriesView(saved: saved)
+                        .id(ObjectIdentifier(saved))
                 }
             }
         }

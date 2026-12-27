@@ -14,6 +14,87 @@ class ClawRateLimitFixture
         host: request.host, port: request.port, protocol: request.scheme)
     end
 
+    # Real 26-story Saved lists whose first story crosses the page boundary
+    # after a story or comment Unvote. Separate readers isolate both fixtures.
+    if request.path_info == "/_claw_test/saved_pagination"
+      state = Rails.application.executor.wrap do
+        comment_vote = request.params["kind"] == "comment"
+        username = comment_vote ? "saved_comment_paging" : "saved_paging"
+        title = comment_vote ? "Saved comment pagination story" : "Saved pagination story"
+        if request.post?
+          author = User.find_by!(username: "System")
+          reader = User.find_or_create_by!(username: username) do |user|
+            user.email = "#{username}@lobsters.example"
+            user.password = user.password_confirmation = "test"
+            user.invited_by_user = author
+            user.created_at = 2.years.ago
+          end
+          stories = 26.times.map do |index|
+            Story.find_or_create_by!(title: "#{title} %02d" % (index + 1)) do |story|
+              story.user = author
+              story.description = "A disposable fixture for ranked Saved pagination."
+              story.tags = [Tag.find_by!(tag: "test")]
+              story.created_at = Time.utc(2020, 1, 1, 12) - (index.zero? ? 10.minutes : 0)
+            end
+          end
+          SavedStory.where(user: reader).where.not(story: stories).delete_all
+          stories.each { |story| SavedStory.where(user: reader, story: story).first_or_create! }
+          if comment_vote
+            commenter = User.find_or_create_by!(username: "saved_comment_author") do |user|
+              user.email = "saved-comment-author@lobsters.example"
+              user.password = user.password_confirmation = "test"
+              user.invited_by_user = author
+              user.created_at = 2.years.ago
+            end
+            comments = stories.map do |story|
+              set_story_vote(story, reader, true)
+              comment = Comment.find_by(story: story, user: commenter)
+              unless comment
+                # Create valid comments before dating the story back out of
+                # current feeds. The comment-vote endpoint supports old topics.
+                created_at = story.created_at
+                begin
+                  story.update_columns(created_at: 1.hour.ago)
+                  comment = Comment.create!(story: story, user: commenter,
+                    comment: "A disposable comment for ranked Saved pagination.", created_at: created_at)
+                ensure
+                  story.update_columns(created_at: created_at)
+                end
+              end
+              story.update_cached_columns
+              comment
+            end
+            Vote.on(vote: 1, user: reader, comment: comments.first)
+          else
+            set_story_vote(stories.first, reader, true)
+          end
+        else
+          reader = User.find_by!(username: username)
+          stories = (1..26).map { |index| Story.find_by!(title: "#{title} %02d" % index) }
+        end
+        comment = Comment.find_by(story: stories.first, user: User.find_by!(username: "saved_comment_author")) if comment_vote
+        ordered = Topic.saved(reader, []).pluck(:headline_id)
+        {username: username, firstTitle: stories.first.title,
+         firstID: stories.first.short_id, incomingID: stories.last.short_id,
+         incomingTitle: stories.last.title, rank: ordered.index(stories.first.id) + 1,
+         commentID: comment&.short_id,
+         upvoted: Vote.exists?(story: stories.first, user: reader, comment_id: comment&.id, vote: 1)}
+      end
+      return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(state)]]
+    end
+
+    # Lose one response after Lobsters has committed the change. An explicit
+    # retry should keep the new state even when the original row was neutral.
+    lost_save = Rails.root.join("tmp/claw-lost-save-response")
+    if request.post? && %r{\A/stories/([^/]+)/(?:un)?save\z}.match?(request.path_info) &&
+        lost_save.exist? && lost_save.mtime > Time.now - 120 && lost_save.read == request.path_info.split("/")[2]
+      lost_save.delete
+      status, headers, body = @app.call(env)
+      return [status, headers, body] unless status == 200
+      body.close if body.respond_to?(:close)
+      return [503, {"content-type" => "text/plain", "cache-control" => "no-store"}, ["Lost save confirmation"]]
+    end
+
     # Simulate another client changing the same account's saved/hidden state.
     if env["PATH_INFO"] == "/_claw_test/story_action_state"
       params = Rack::Request.new(env).params
@@ -21,6 +102,19 @@ class ClawRateLimitFixture
         story = Story.find_by!(short_id: params.fetch("story_id"))
         user = User.find_by!(username: "test")
         if env["REQUEST_METHOD"] == "POST"
+          if params.key?("filtered")
+            tag = story.tags.first!
+            if params["filtered"] == "true"
+              TagFilter.find_or_create_by!(user: user, tag: tag)
+            else
+              TagFilter.where(user: user, tag: tag).delete_all
+            end
+          end
+          if params["lose_save_response"] == "true"
+            lost_save.write(story.short_id)
+          elsif params["lose_save_response"] == "false"
+            lost_save.delete if lost_save.exist?
+          end
           if params.key?("saved")
             if params["saved"] == "true"
               SavedStory.where(story: story, user: user).first_or_create!
@@ -36,7 +130,8 @@ class ClawRateLimitFixture
             end
           end
         end
-        {saved: SavedStory.exists?(story: story, user: user), hidden: HiddenStory.exists?(story: story, user: user)}
+        {saved: SavedStory.exists?(story: story, user: user), hidden: HiddenStory.exists?(story: story, user: user),
+         filtered: TagFilter.exists?(user: user, tag: story.tags.first)}
       end
       return [200, {"content-type" => "application/json", "cache-control" => "no-store"}, [JSON.generate(state)]]
     end

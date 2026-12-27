@@ -119,8 +119,10 @@ struct StoryView: View {
                                     toggleStoryVote(currentState: story.user_upvoted)
                                 }
                             )
-                            .storySwipeActions(story, allowsAccountActions: allowsAccountActions && !isVoting,
-                                voteAction: { toggleStoryVote(currentState: story.user_upvoted) })
+                            .storyActions(story, isHeader: true, allowsAccountActions: allowsAccountActions, isVoting: isVoting,
+                                voteAction: { toggleStoryVote(currentState: story.user_upvoted) }) {
+                                    StoryShareMenu(story: story)
+                                }
                             .id(0)
                             .environmentObject(urlToOpen)
                             .environmentObject(observableSheet)
@@ -128,6 +130,7 @@ struct StoryView: View {
                         else if let story = from_newest  {
                             StoryHeaderView<NewestStory>(story: story).id(0).environmentObject(urlToOpen)
                                 .environmentObject(observableSheet)
+                                .contextMenu { StoryShareMenu(story: story) }
                         } else if story.loadFailed {
                             ContentUnavailableView("Story Unavailable", systemImage: "exclamationmark.triangle")
                         } else {

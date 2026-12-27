@@ -34,6 +34,37 @@ struct ParsedStoryList: Sendable {
 struct StoryListHTMLParser {
     static func parse(_ html: String, pageURL: URL) throws -> ParsedStoryList {
         let document = try SwiftSoup.parse(html, pageURL.absoluteString)
+        return try parse(document, pageURL: pageURL)
+    }
+
+    static func parseSaved(_ html: String, pageURL: URL, username: String) async throws
+        -> (stories: ParsedStoryList, hasNext: Bool) {
+        try await Task.detached(priority: .userInitiated) {
+            let document = try SwiftSoup.parse(html, pageURL.absoluteString)
+            guard try document.body()?.attr("data-username") == username else {
+                throw LobstersPageLoaderError.invalidResponse
+            }
+            let stories = try parse(document, pageURL: pageURL)
+            let hasNext = try !document.select("a[rel=next]").isEmpty()
+            return (stories, hasNext)
+        }.value
+    }
+
+    static func savedState(_ html: String, pageURL: URL, username: String, shortID: String) async throws -> Bool {
+        try await Task.detached(priority: .userInitiated) {
+            let document = try SwiftSoup.parse(html, pageURL.absoluteString)
+            guard try document.body()?.attr("data-username") == username else {
+                throw LobstersPageLoaderError.invalidResponse
+            }
+            let page = try parse(document, pageURL: pageURL)
+            guard let saved = page.stories.first(where: { $0.short_id == shortID })?.user_saved else {
+                throw LobstersPageLoaderError.invalidResponse
+            }
+            return saved
+        }.value
+    }
+
+    private static func parse(_ document: Document, pageURL: URL) throws -> ParsedStoryList {
         guard let list = try document.select("ol.stories").first() else {
             throw StoryListHTMLParserError.missingStories
         }

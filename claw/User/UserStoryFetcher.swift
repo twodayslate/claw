@@ -26,36 +26,13 @@ final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
                                    enabled: Bool, refreshedStory: NewestStory? = nil) {
         liveFetchers.removeAll { $0.value == nil }
         for fetcher in liveFetchers.compactMap(\.value) {
-            fetcher.confirmInteraction(interaction, shortID: shortID, enabled: enabled,
-                                       refreshedStory: refreshedStory)
+            fetcher.applyConfirmedInteraction(interaction, shortID: shortID, enabled: enabled,
+                                              refreshedStory: refreshedStory)
         }
     }
 
     static func containsStory(shortID: String) -> Bool {
         liveFetchers.contains { $0.value?.items.contains { $0.short_id == shortID } == true }
-    }
-
-    private func confirmInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String,
-                                    enabled: Bool, refreshedStory: NewestStory?) {
-        guard let index = items.firstIndex(where: { $0.short_id == shortID }) else { return }
-        var story = items[index]
-        switch interaction {
-        case .vote:
-            // The retained webpage adjusts its old score locally. Only a fresh
-            // server read can reconcile votes made by other accounts meanwhile.
-            if let refreshedStory, refreshedStory.short_id == shortID {
-                story.score = refreshedStory.score
-                story.score_is_hidden = refreshedStory.score_is_hidden
-                story.score_is_unavailable = refreshedStory.score_is_unavailable
-            }
-            story.user_upvoted = enabled
-        case .save:
-            story.user_saved = enabled
-        case .hide:
-            story.user_hidden = enabled
-        }
-        // Update the loaded row without replacing the profile's pagination or navigation.
-        items[index] = story
     }
 
     func clearConfirmedInteractions() {
@@ -143,5 +120,38 @@ final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
         )
         let data = try await pageLoader.data(from: url)
         return try JSONDecoder().decode([NewestStory].self, from: data)
+    }
+}
+
+// Submitted and saved stories share the same row updates while keeping separate pagination.
+extension GenericArrayFetcher where T == NewestStory {
+    func applyConfirmedInteraction(_ interaction: LobstersSession.StoryInteraction, shortID: String,
+                                   enabled: Bool, refreshedStory: NewestStory?) {
+        guard let index = items.firstIndex(where: { $0.short_id == shortID }) else { return }
+        var story = items[index]
+        story.applyConfirmedInteraction(interaction, enabled: enabled, refreshedStory: refreshedStory)
+        // Update the loaded row without replacing pagination or navigation.
+        items[index] = story
+    }
+}
+
+extension NewestStory {
+    mutating func applyConfirmedInteraction(_ interaction: LobstersSession.StoryInteraction,
+                                            enabled: Bool, refreshedStory: NewestStory?) {
+        switch interaction {
+        case .vote:
+            // The retained webpage adjusts its old score locally. Only a fresh
+            // server read can reconcile votes made by other accounts meanwhile.
+            if let refreshedStory, refreshedStory.short_id == short_id {
+                score = refreshedStory.score
+                score_is_hidden = refreshedStory.score_is_hidden
+                score_is_unavailable = refreshedStory.score_is_unavailable
+            }
+            user_upvoted = enabled
+        case .save:
+            user_saved = enabled
+        case .hide:
+            user_hidden = enabled
+        }
     }
 }

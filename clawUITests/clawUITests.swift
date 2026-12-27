@@ -794,6 +794,329 @@ class clawUITests: XCTestCase {
         XCTAssertEqual(swipe.label, "Unvote")
     }
 
+    private func openSavedStories(in app: XCUIApplication, username: String = "test") {
+        XCTAssertFalse(app.tabBars.buttons["Saved"].exists)
+        app.buttons["lobsters-account-profile"].tap()
+        XCTAssertTrue(app.navigationBars[username].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        let picker = app.segmentedControls["user-activity-picker"]
+        let saved = picker.buttons["Saved"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        scroll(app.scrollViews["user-profile-scroll"].firstMatch, untilHittable: saved)
+        XCTAssertTrue(picker.buttons["Stories"].isSelected)
+        saved.tap()
+    }
+
+    func testSavedStoriesFromWebMenuAndDiscussion() throws {
+        let original = try storyActionState()
+        let storyID = try localStoryID()
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden)
+        }
+        _ = try storyActionState(saved: true, hidden: false)
+        app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        openSavedStories(in: app)
+        let profile = app.navigationBars["test"]
+        let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
+        let picker = app.segmentedControls["user-activity-picker"]
+        let saved = picker.buttons["Saved"]
+        let row = app.staticTexts["story-row-\(storyID)"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        scroll(scrollView, untilHittable: row)
+        addScreenshot(named: "Saved stories on own profile")
+        row.press(forDuration: 1.2)
+        let unsave = app.buttons["Unsave"].firstMatch
+        XCTAssertTrue(unsave.waitForExistence(timeout: 5))
+        addScreenshot(named: "Saved story menu")
+        unsave.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 20))
+        XCTAssertFalse(try storyActionState().saved)
+
+        // Save again on the website while the profile is open. Refresh should
+        // recover the row even when the list was previously empty.
+        _ = try storyActionState(saved: true)
+        for _ in 0..<3 where !row.exists {
+            scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35)).press(forDuration: 0.1,
+                thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.9)))
+            if row.waitForExistence(timeout: 10) { break }
+        }
+        XCTAssertTrue(row.exists)
+        scroll(scrollView, untilHittable: row)
+        row.tap()
+        let bookmark = app.buttons["story-save-\(storyID)"].firstMatch
+        XCTAssertTrue(bookmark.waitForExistence(timeout: 20))
+        waitForLabel("Unsave", on: bookmark)
+        bookmark.tap()
+        waitForLabel("Save", on: bookmark)
+        XCTAssertFalse(try storyActionState().saved)
+        bookmark.tap()
+        waitForLabel("Unsave", on: bookmark)
+        addScreenshot(named: "Saved discussion")
+        XCTAssertTrue(try storyActionState().saved)
+        app.navigationBars.buttons["test"].tap()
+        XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.isSelected)
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        scroll(scrollView, untilHittable: row)
+        row.tap()
+        XCTAssertTrue(bookmark.waitForExistence(timeout: 20))
+        waitForLabel("Unsave", on: bookmark)
+        bookmark.tap()
+        waitForLabel("Save", on: bookmark)
+        XCTAssertFalse(try storyActionState().saved)
+        app.navigationBars.buttons["test"].tap()
+        XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.isSelected)
+        XCTAssertTrue(row.waitForNonExistence(timeout: 10))
+        addScreenshot(named: "Saved after removing a story")
+
+        picker.buttons["Comments"].tap()
+        saved.tap()
+        XCTAssertTrue(saved.isSelected)
+        app.buttons["user-profile-actions"].tap()
+        app.buttons["user-profile-sign-out"].tap()
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(picker.buttons["Stories"].isSelected)
+        addScreenshot(named: "Profile after sign out")
+        // Signing out removes the account NavigationLink and returns to Settings.
+        XCTAssertTrue(app.buttons["Sign In to Lobsters"].waitForExistence(timeout: 60))
+    }
+
+    func testSavedStoryReflectsDiscussionVote() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let storyID = try localStoryID()
+        let original = try storyActionState()
+        let originalVote = try feedSwipeVoteFixture()
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden)
+            _ = try self.feedSwipeVoteFixture(upvoted: originalVote.upvoted)
+        }
+        _ = try storyActionState(saved: true, hidden: false)
+        _ = try feedSwipeVoteFixture(upvoted: false)
+        app.launchArguments += ["-tabBarMinimizePreference", "never",
+            "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        let layout = app.segmentedControls["story-layout"]
+        for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
+        layout.buttons["Default"].tap()
+        scroll(app.collectionViews.firstMatch, untilHittable: app.buttons["lobsters-account-profile"])
+        openSavedStories(in: app)
+        let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
+        let texts = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+        let title = texts.matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        scroll(scrollView, untilHittable: title)
+        title.tap()
+        let vote = app.buttons["story-vote-\(storyID)"].firstMatch
+        waitForLabel("Upvote", on: vote)
+        vote.tap()
+        waitForLabel("Remove upvote", on: vote)
+        let confirmed = try feedSwipeVoteFixture()
+        XCTAssertTrue(confirmed.upvoted)
+        app.navigationBars.buttons["test"].tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        scroll(scrollView, untilHittable: title)
+        let score = texts.matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+$")).firstMatch
+        XCTAssertEqual(score.label, String(confirmed.score))
+        swipeGesturePreview(title, from: 0.1, to: 0.6, in: app)
+        waitForLabel("Unvote", on: app.buttons["swipe-vote"])
+    }
+
+    private struct SavedPaginationState: Decodable {
+        let username: String
+        let firstTitle: String
+        let firstID: String
+        let incomingID: String
+        let incomingTitle: String
+        let commentID: String?
+        let rank: Int
+        let upvoted: Bool
+    }
+
+    private func savedPaginationFixture(reset: Bool = false, commentVote: Bool = false) async throws -> SavedPaginationState {
+        let base = try localBaseURL()
+        var url = try XCTUnwrap(URLComponents(url: base.appendingPathComponent("_claw_test/saved_pagination"),
+                                             resolvingAgainstBaseURL: false))
+        if commentVote { url.queryItems = [URLQueryItem(name: "kind", value: "comment")] }
+        var request = URLRequest(url: try XCTUnwrap(url.url))
+        if reset { request.httpMethod = "POST" }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(SavedPaginationState.self, from: data)
+    }
+
+    @MainActor
+    func testSavedPaginationRebuildsAfterDiscussionUnvote() async throws {
+        try await assertSavedPaginationRebuildsAfterUnvote(commentVote: false)
+    }
+
+    @MainActor
+    func testSavedPaginationRebuildsAfterCommentUnvote() async throws {
+        try await assertSavedPaginationRebuildsAfterUnvote(commentVote: true)
+    }
+
+    @MainActor
+    private func assertSavedPaginationRebuildsAfterUnvote(commentVote: Bool) async throws {
+        let initial = try await savedPaginationFixture(reset: true, commentVote: commentVote)
+        XCTAssertEqual(initial.rank, 1)
+        XCTAssertTrue(initial.upvoted)
+        let app = configuredApplication()
+        addTeardownBlock { app.terminate() }
+        app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
+        app.launch()
+        let username = initial.username
+        signInToLocalLobstersIfNeeded(app, username: username)
+        openSavedStories(in: app, username: username)
+        let first = app.staticTexts.matching(identifier: "story-row-\(initial.firstID)")
+            .matching(NSPredicate(format: "label == %@", initial.firstTitle)).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 20))
+        first.tap()
+        let identifier = commentVote ? "comment-vote-\(try XCTUnwrap(initial.commentID))" : "story-vote-\(initial.firstID)"
+        let vote = app.buttons[identifier].firstMatch
+        waitForLabel(commentVote ? "Remove comment upvote" : "Remove upvote", on: vote)
+        vote.tap()
+        waitForLabel(commentVote ? "Upvote comment" : "Upvote", on: vote)
+        let changed = try await savedPaginationFixture(commentVote: commentVote)
+        XCTAssertFalse(changed.upvoted)
+        XCTAssertEqual(changed.rank, 26)
+        addScreenshot(named: commentVote ? "Discussion after Saved comment rank change" : "Discussion after Saved rank change")
+        let back = app.navigationBars.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR identifier == 'BackButton'", username)).firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        back.tap()
+        XCTAssertTrue(app.segmentedControls["user-activity-picker"].buttons["Saved"].isSelected)
+        let incoming = app.staticTexts.matching(identifier: "story-row-\(initial.incomingID)")
+            .matching(NSPredicate(format: "label == %@", initial.incomingTitle)).firstMatch
+        let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
+        for _ in 0..<16 where !incoming.isHittable { scrollView.swipeUp() }
+        addScreenshot(named: commentVote ? "Saved after comment rank change" : "Saved after rank change")
+        XCTAssertTrue(incoming.isHittable, "A ranked page boundary must not skip a saved story")
+    }
+
+    func testFilteredSavedStoryRetainsProfileBookmark() throws {
+        let original = try storyActionState()
+        let storyID = try localStoryID()
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden, filtered: original.filtered)
+        }
+        _ = try storyActionState(saved: true, hidden: false, filtered: false)
+        app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        openSavedStories(in: app)
+        let row = app.staticTexts["story-row-\(storyID)"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        _ = try storyActionState(filtered: true)
+        let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
+        let empty = app.staticTexts["No saved stories"]
+        for _ in 0..<4 where !empty.exists {
+            scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35)).press(forDuration: 0.1,
+                thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.9)))
+            if empty.waitForExistence(timeout: 8) { break }
+        }
+        XCTAssertTrue(empty.exists)
+        // The tag filter can also remove this story from Hottest. Follow the
+        // profile's inviter link without relaunching the app and its session.
+        let inviter = app.buttons["Invited by System"]
+        for _ in 0..<8 where !inviter.isHittable { scrollView.swipeDown() }
+        XCTAssertTrue(inviter.waitForExistence(timeout: 10))
+        inviter.tap()
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        let title = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+        // Profile rows are lazy; reveal the activity section before waiting
+        // for this row to appear in the accessibility tree.
+        scroll(app.scrollViews["user-profile-scroll"].firstMatch, untilHittable: title)
+        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        title.press(forDuration: 1.2)
+        let action = app.buttons["story-save-\(storyID)"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 10))
+        addScreenshot(named: "Filtered story bookmark")
+        XCTAssertTrue(try storyActionState().saved)
+        XCTAssertEqual(action.label, "Unsave")
+    }
+
+    func testSavedStoriesArePrivateToOwnProfile() throws {
+        let base = try localBaseURL()
+        let app = configuredApplication()
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        let picker = app.segmentedControls["user-activity-picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        XCTAssertTrue(picker.buttons["Stories"].exists)
+        XCTAssertTrue(picker.buttons["Comments"].exists)
+        XCTAssertFalse(picker.buttons["Saved"].exists)
+        addScreenshot(named: "Other user profile")
+    }
+
+    func testRetryAfterLostConfirmationPreservesProfileSave() throws {
+        let base = try localBaseURL()
+        let storyID = try localStoryID()
+        let original = try storyActionState()
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden, loseSaveResponse: false)
+        }
+        _ = try storyActionState(saved: false, hidden: false, loseSaveResponse: true)
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
+        XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
+            .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        scroll(app.scrollViews["user-profile-scroll"].firstMatch, untilHittable: row)
+        row.press(forDuration: 1.2)
+        let action = app.buttons["story-save-\(storyID)"].firstMatch
+        waitForLabel("Save / Unsave", on: action)
+        action.tap()
+        let failure = app.alerts["Couldn’t Update Saved Stories"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 25))
+        XCTAssertTrue(try storyActionState().saved)
+        failure.buttons["Retry"].tap()
+        XCTAssertTrue(app.images.matching(NSPredicate(format: "label == 'Saved'")).firstMatch
+            .waitForExistence(timeout: 20))
+        XCTAssertTrue(try storyActionState().saved, "Retry must not undo the committed save")
+    }
+
+    func testFailedSaveOffersRetryAndKeepsBookmarkUnchanged() throws {
+        let app = configuredApplication()
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        // This local fixture has a readable story but no usable save form.
+        try openLocalStory("errcmt", in: app)
+        let commentsError = app.alerts["Error!"]
+        XCTAssertTrue(commentsError.waitForExistence(timeout: 20))
+        commentsError.buttons["Okay"].tap()
+        let bookmark = app.buttons["story-save-errcmt"].firstMatch
+        waitForLabel("Save", on: bookmark)
+        bookmark.tap()
+        let failure = app.alerts["Couldn’t Update Saved Stories"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 20))
+        addScreenshot(named: "Failed save with retry")
+        failure.buttons["Retry"].tap()
+        XCTAssertTrue(failure.waitForExistence(timeout: 20))
+        failure.buttons["Cancel"].tap()
+        waitForLabel("Save", on: bookmark)
+    }
+
     func testStorySaveAndUnhideAfterAnotherClientChangesState() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
         let original = try storyActionState()
@@ -860,7 +1183,7 @@ class clawUITests: XCTestCase {
         app.buttons["Close"].tap()
         try openLocalStory(storyID, in: app)
         _ = waitForVote(upvoted: !originalVote.upvoted)
-        reveal()
+        reveal(saveLabel: "Unsave", hideLabel: "Hide")
         captureGesture("Reopened story — server saved \(persisted.saved), hidden \(persisted.hidden)", in: app)
         XCTAssertTrue(persisted.saved, "Save must persist after another client unsaves the story")
         XCTAssertFalse(persisted.hidden, "Unhide must persist after another client hides the story")
@@ -871,6 +1194,7 @@ class clawUITests: XCTestCase {
     private struct StoryActionState: Decodable {
         let saved: Bool
         let hidden: Bool
+        let filtered: Bool
     }
 
     private final class StoryActionStateResponse: @unchecked Sendable {
@@ -888,14 +1212,19 @@ class clawUITests: XCTestCase {
         }
     }
 
-    private func storyActionState(saved: Bool? = nil, hidden: Bool? = nil) throws -> StoryActionState {
+    private func storyActionState(saved: Bool? = nil, hidden: Bool? = nil,
+                                  loseSaveResponse: Bool? = nil, filtered: Bool? = nil) throws -> StoryActionState {
         var url = try XCTUnwrap(URLComponents(url: localBaseURL(), resolvingAgainstBaseURL: true))
         url.path = "/_claw_test/story_action_state"
         url.queryItems = [URLQueryItem(name: "story_id", value: try localStoryID())]
         if let saved { url.queryItems?.append(URLQueryItem(name: "saved", value: String(saved))) }
         if let hidden { url.queryItems?.append(URLQueryItem(name: "hidden", value: String(hidden))) }
+        if let filtered { url.queryItems?.append(URLQueryItem(name: "filtered", value: String(filtered))) }
+        if let loseSaveResponse {
+            url.queryItems?.append(URLQueryItem(name: "lose_save_response", value: String(loseSaveResponse)))
+        }
         var request = URLRequest(url: try XCTUnwrap(url.url))
-        if saved != nil || hidden != nil { request.httpMethod = "POST" }
+        if saved != nil || hidden != nil || loseSaveResponse != nil || filtered != nil { request.httpMethod = "POST" }
         let response = StoryActionStateResponse()
         let completed = expectation(description: "Read or change the local story action state")
         URLSession.shared.dataTask(with: request) { data, urlResponse, error in

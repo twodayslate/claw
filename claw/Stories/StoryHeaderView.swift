@@ -92,9 +92,7 @@ struct StoryHeaderView<T: GenericStory>: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open story")
                 }
-            }.padding().background(backgroundColorState.ignoresSafeArea()).contextMenu {
-                StoryShareMenu(story: story)
-            }
+            }.padding().background(backgroundColorState.ignoresSafeArea())
 
             if story.description.count > 0 {
                 Divider().padding([.leading, .trailing])

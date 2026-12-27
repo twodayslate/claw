@@ -14,6 +14,7 @@ struct StoryCell: View {
     @Environment(\.highlightsStorySelection) private var highlightsStorySelection
     
     var story: NewestStory
+    var isSaved = false
     
     @Query(ViewedItem.fetchAllDescriptor) var viewedItems: [ViewedItem]
     
@@ -63,6 +64,12 @@ struct StoryCell: View {
                             Text(story.time_ago).foregroundStyle(.secondary)
                         }
                         Spacer()
+                        if isSaved {
+                            Image(systemName: "bookmark.fill")
+                                .font(.caption)
+                                .foregroundStyle(Color.accentColor)
+                                .accessibilityLabel("Saved")
+                        }
                         Group {
                             if let storySelection {
                                 Button {

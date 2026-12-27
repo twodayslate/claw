@@ -3,6 +3,8 @@
 //  clawTests
 //
 
+import Combine
+import SwiftUI
 import XCTest
 import Security
 import WebKit
@@ -242,39 +244,44 @@ final class WebpageFetcherTests: XCTestCase {
         ]))
         try store.saveCookie(cookie, for: baseURL, username: "test")
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [WebpageURLProtocol.self]
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
         let network = URLSession(configuration: config)
-        let gate = DispatchSemaphore(value: 0)
         defer {
-            gate.signal()
-            WebpageURLProtocol.requestHandler = nil
+            PendingWebpageURLProtocol.onLoad = nil
             network.invalidateAndCancel()
         }
         let requestStarted = expectation(description: "Validation started before reconnect")
         let retried = expectation(description: "Validation retried after timeout")
-        var settingsRequests = 0
-        WebpageURLProtocol.requestHandler = { request in
-            if request.url?.path == "/settings" {
-                settingsRequests += 1
+        let recovered = expectation(description: "Reconnected validation finished installing the account")
+        let settingsRequests = StoryRequestCounter()
+        var pending: PendingWebpageURLProtocol?
+        PendingWebpageURLProtocol.onLoad = { request in
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.request.url?.host ?? ""))
+            if request.request.url?.path == "/settings" {
+                settingsRequests.increment()
                 // Exhaust the loader's three read-only attempts before the
                 // pending reconnect starts a new session validation.
-                if settingsRequests <= 3 {
-                    if settingsRequests == 1 {
+                if settingsRequests.count <= 3 {
+                    if settingsRequests.count == 1 {
+                        pending = request
                         requestStarted.fulfill()
-                        _ = gate.wait(timeout: .now() + 5)
+                    } else {
+                        request.fail(with: URLError(.timedOut))
                     }
-                    throw URLError(.timedOut)
+                    return
                 }
                 retried.fulfill()
             }
-            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
-                    Data("<html><body data-username='test'></body></html>".utf8))
+            request.respond(with: "<html><body data-username='test'></body></html>")
         }
         let loader = LobstersPageLoader(session: network, credentialStore: store,
             storedCredentialPolicy: .always, throttle: LobstersRequestThrottle(minimumInterval: 0))
         let connectivity = ConnectivityRecovery(monitor: nil)
         let dataStore = WKWebsiteDataStore.nonPersistent()
         let avatarLoader = LobstersAvatarLoader(pageLoader: loader)
+        // Resolve the absent avatar before recovery, so teardown cannot race
+        // the deferred profile read at the end of session validation.
+        _ = try await avatarLoader.avatar(for: "test")
         let session = LobstersSession(credentialStore: store, pageLoader: loader,
             webClient: LobstersWebViewClient(dataStore: dataStore),
             storyWebClient: LobstersWebViewClient(dataStore: dataStore),
@@ -282,22 +289,27 @@ final class WebpageFetcherTests: XCTestCase {
             contentRefresher: LobstersContentRefresher(refreshLiveContent: {}),
             coordinator: LobstersSessionCoordinator(), connectivity: connectivity)
         session.setEntitlementAvailable(true)
+        defer { session.setEntitlementAvailable(false) }
+        let recovery = session.$errorMessage.sink { error in
+            if error == nil, settingsRequests.count == 4, session.isAuthenticated {
+                recovered.fulfill()
+            }
+        }
+        defer { recovery.cancel() }
         let startup = Task { await session.start() }
-        await fulfillment(of: [requestStarted], timeout: 5)
+        defer { startup.cancel() }
+        await fulfillment(of: [requestStarted], timeout: 15)
         connectivity.update(isConnected: false)
         connectivity.update(isConnected: true)
         connectivity.update(isConnected: true)
-        gate.signal()
+        try XCTUnwrap(pending).fail(with: URLError(.timedOut))
         await startup.value
-        await fulfillment(of: [retried], timeout: 5)
-        for _ in 0..<100 where session.errorMessage != nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        // Cookie installation uses WebKit's other process. Wait for the
+        // published recovery instead of assuming it finishes within five seconds.
+        await fulfillment(of: [retried, recovered], timeout: 15)
         XCTAssertEqual(session.state, .signedIn(username: "test"))
         XCTAssertNil(session.errorMessage)
-        // Drain the deferred avatar request before invalidating the URLSession.
-        _ = try await avatarLoader.avatar(for: "test")
-        XCTAssertEqual(settingsRequests, 4, "Repeated reachable updates must not cause a request storm")
+        XCTAssertEqual(settingsRequests.count, 4, "Repeated reachable updates must not cause a request storm")
         XCTAssertEqual(try store.loadCookie(for: baseURL)?.username, "test")
     }
 
@@ -764,6 +776,10 @@ private final class PendingWebpageURLProtocol: URLProtocol {
         Self.onLoad?(self)
     }
     override func stopLoading() {}
+
+    func fail(with error: Error) {
+        client?.urlProtocol(self, didFailWithError: error)
+    }
 
     func respond(with html: String) {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200,
@@ -1885,30 +1901,50 @@ extension WebpageFetcherTests {
 
     @MainActor
     func testCancelledCachedStoryAppearanceRetriesUntilLoaded() async throws {
-        try await withQueuedStoryFetcher { fetcher, requests in
-            let url = APIConfiguration.shared.storyURL(shortId: "cancel")
-            let html = "<ol class='stories'><li class='story' data-shortid='cancel'><h2 class='link'><a class='u-url' href='/s/cancel'>Cached title</a></h2></li></ol><ol class='comments'></ol>"
-            StoryFetcher.cachedStories = [try await StoryHTMLParser.parseOffMain(html, pageURL: url)]
-
-            let appearance = Task { try await fetcher.loadIfEmpty() }
-            defer { appearance.cancel() }
-            try await assertEventually("Cached title", isLoadedBy: fetcher)
-            appearance.cancel()
-            await assertCancelled(appearance)
-            try await Task.sleep(for: .milliseconds(600))
-            XCTAssertEqual(requests.count, 0, "Leaving must cancel the queued request")
-            XCTAssertEqual(fetcher.story?.title, "Cached title", "Keep provisional content readable")
-
-            try await fetcher.loadIfEmpty()
-            XCTAssertEqual(requests.count, 1, "Returning must retry the unfinished initial load")
-            XCTAssertEqual(fetcher.story?.title, "Cancel")
-            try await fetcher.loadIfEmpty()
-            XCTAssertEqual(requests.count, 1, "A completed load must still be reused")
-
-            StoryFetcher.invalidateLiveContent()
-            try await fetcher.loadIfEmpty()
-            XCTAssertEqual(requests.count, 2, "Invalidation must clear the completed-load state")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer {
+            PendingWebpageURLProtocol.onLoad = nil
+            network.invalidateAndCancel()
+            StoryFetcher.cachedStories.removeAll()
         }
+        let fetcher = StoryFetcher("cancel", webpageFetcher: WebpageFetcher(
+            session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0)))
+        let url = APIConfiguration.shared.storyURL(shortId: "cancel")
+        let html = "<ol class='stories'><li class='story' data-shortid='cancel'><h2 class='link'><a class='u-url' href='/s/cancel'>Cached title</a></h2></li></ol><ol class='comments'></ol>"
+        StoryFetcher.cachedStories = [try await StoryHTMLParser.parseOffMain(html, pageURL: url)]
+        let started = expectation(description: "Refresh of provisional cached story started")
+        let requests = StoryRequestCounter()
+        PendingWebpageURLProtocol.onLoad = { request in
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(request.request.url?.host ?? ""))
+            requests.increment()
+            if requests.count == 1 {
+                started.fulfill()
+            } else {
+                request.respond(with: html.replacingOccurrences(of: "Cached title", with: "Cancel"))
+            }
+        }
+
+        let appearance = Task { try await fetcher.loadIfEmpty() }
+        defer { appearance.cancel() }
+        await fulfillment(of: [started], timeout: 5)
+        XCTAssertEqual(fetcher.story?.title, "Cached title")
+        appearance.cancel()
+        await assertCancelled(appearance)
+        XCTAssertEqual(requests.count, 1, "Leaving must not start another request")
+        XCTAssertEqual(fetcher.story?.title, "Cached title", "Keep provisional content readable")
+
+        try await fetcher.loadIfEmpty()
+        XCTAssertEqual(requests.count, 2, "Returning must retry the unfinished initial load")
+        XCTAssertEqual(fetcher.story?.title, "Cancel")
+        try await fetcher.loadIfEmpty()
+        XCTAssertEqual(requests.count, 2, "A completed load must still be reused")
+
+        StoryFetcher.invalidateLiveContent()
+        try await fetcher.loadIfEmpty()
+        XCTAssertEqual(requests.count, 3, "Invalidation must clear the completed-load state")
     }
 
     @MainActor
@@ -2399,5 +2435,724 @@ extension WebpageFetcherTests {
         let uppercase = UserCommentFetcher(username: "TEST")
         try await uppercase.loadIfEmpty()
         XCTAssertEqual(uppercase.items, comments.items)
+    }
+}
+
+extension WebpageFetcherTests {
+    private func savedPage(_ ids: [String], username: String = "alice", more: Bool = false) -> String {
+        let rows = ids.map { id in
+            """
+            <li class="story saved" data-shortid="\(id)">
+              <h2 class="link"><a class="u-url" href="/s/\(id)">Story \(id)</a></h2>
+            </li>
+            """
+        }.joined()
+        let next = more ? "<a rel='next' href='/saved/page/2'>Page 2</a>" : ""
+        return "<body data-username='\(username)'><ol class='stories'>\(rows)</ol>\(next)</body>"
+    }
+
+    @MainActor
+    func testSavedStoriesPaginationRefreshAndRecovery() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+        var paths: [String] = []
+        var html = savedPage(["one", "two"], more: true)
+        WebpageURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(url.host ?? ""))
+            paths.append(url.path)
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+        }
+        try await saved.loadIfEmpty()
+        try await saved.loadIfEmpty()
+        XCTAssertEqual(paths, ["/saved"])
+        XCTAssertEqual(saved.items.map(\.id), ["one", "two"])
+        XCTAssertTrue(saved.items.allSatisfy { $0.user_saved == true })
+        XCTAssertTrue(saved.hasMorePages)
+
+        html = "<body>Login</body>"
+        do { try await saved.more(saved.items.last); XCTFail("A login page must fail") } catch {}
+        XCTAssertEqual(saved.failedPage, 2)
+        XCTAssertEqual(saved.items.map(\.id), ["one", "two"])
+        html = savedPage(["two", "three"])
+        try await saved.more(saved.items.last)
+        try await saved.more(saved.items.last)
+        XCTAssertEqual(paths, ["/saved", "/saved/page/2", "/saved/page/2"])
+        XCTAssertFalse(saved.loadFailed)
+        XCTAssertFalse(saved.hasMorePages)
+        XCTAssertEqual(saved.items.map(\.id), ["one", "two", "three"])
+
+        html = savedPage(["private"], username: "bob")
+        do { try await saved.reload(); XCTFail("Wrong account") } catch {}
+        XCTAssertEqual(saved.failedPage, 1)
+        XCTAssertEqual(saved.items.map(\.id), ["one", "two", "three"])
+        saved.confirm(shortID: "two", saved: false)
+        XCTAssertEqual(saved.items.map(\.id), ["one", "three"])
+        html = savedPage([])
+        try await saved.loadIfEmpty()
+        XCTAssertTrue(saved.hasLoadedContent)
+        XCTAssertTrue(saved.items.isEmpty)
+        XCTAssertFalse(saved.hasMorePages)
+        saved.confirm(shortID: "new", saved: true)
+        html = savedPage(["new"])
+        try await saved.loadIfEmpty()
+        XCTAssertEqual(saved.items.map(\.id), ["new"])
+        XCTAssertEqual(paths.last, "/saved")
+    }
+
+    @MainActor
+    func testReturningSavedFooterTakesOverCancelledPaginationOnly() async throws {
+        enum Outcome: CaseIterable { case cancelled, succeeded, failed }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { PendingWebpageURLProtocol.onLoad = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        for outcome in Outcome.allCases {
+            let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+            PendingWebpageURLProtocol.onLoad = { $0.respond(with: self.savedPage(["one"], more: true)) }
+            try await saved.loadIfEmpty()
+            let row = try XCTUnwrap(saved.items.last)
+            let started = expectation(description: "Saved page two started")
+            let requests = StoryRequestCounter()
+            var pending: PendingWebpageURLProtocol?
+            PendingWebpageURLProtocol.onLoad = { request in
+                XCTAssertEqual(request.request.url?.path, "/saved/page/2")
+                XCTAssertEqual(request.request.cachePolicy, .reloadIgnoringLocalCacheData)
+                requests.increment()
+                if requests.count == 1 {
+                    pending = request
+                    started.fulfill()
+                } else {
+                    request.respond(with: self.savedPage(["two"]))
+                }
+            }
+            let first = Task { try await saved.more(row) }
+            await fulfillment(of: [started], timeout: 5)
+            let request = try XCTUnwrap(pending)
+            if outcome == .cancelled {
+                first.cancel()
+            } else {
+                Task { @MainActor in
+                    request.respond(with: outcome == .failed
+                        ? "<body data-username='alice'>Error</body>" : self.savedPage(["two"]))
+                }
+            }
+            // Reappear before the previous footer's request clears its loading flag.
+            XCTAssertTrue(saved.isLoadingMore)
+            try await saved.loadIfEmpty()
+            try await saved.more(row)
+            switch outcome {
+            case .cancelled: await assertCancelled(first)
+            case .succeeded: try await first.value
+            case .failed:
+                do { try await first.value; XCTFail("Invalid markup must fail") }
+                catch StoryListHTMLParserError.missingStories {}
+            }
+            XCTAssertEqual(requests.count, outcome == .cancelled ? 2 : 1)
+            XCTAssertFalse(saved.isLoadingMore)
+            XCTAssertEqual(saved.loadFailed, outcome == .failed)
+            if outcome == .failed {
+                XCTAssertEqual(saved.failedPage, 2)
+                XCTAssertEqual(saved.page, 2)
+                XCTAssertEqual(saved.items.map(\.id), ["one"])
+                try await saved.more(row)
+                XCTAssertEqual(requests.count, 2, "A real failure needs an explicit retry")
+            }
+            XCTAssertEqual(saved.items.map(\.id), ["one", "two"])
+            XCTAssertEqual(saved.page, 3)
+            XCTAssertFalse(saved.hasMorePages)
+            XCTAssertFalse(saved.loadFailed)
+            XCTAssertNil(saved.failedPage)
+        }
+    }
+
+    @MainActor
+    func testReturningSavedFooterDiscardsInvalidatedCursor() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { PendingWebpageURLProtocol.onLoad = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+        PendingWebpageURLProtocol.onLoad = { $0.respond(with: self.savedPage(["one"], more: true)) }
+        try await saved.loadIfEmpty()
+        let started = expectation(description: "Saved page two started")
+        let requests = StoryRequestCounter()
+        var pending: PendingWebpageURLProtocol?
+        PendingWebpageURLProtocol.onLoad = { request in
+            requests.increment()
+            pending = request
+            started.fulfill()
+        }
+        let row = try XCTUnwrap(saved.items.last)
+        let first = Task { try await saved.more(row) }
+        await fulfillment(of: [started], timeout: 5)
+        let appeared = expectation(description: "Saved footer reappeared")
+        let returning = Task {
+            appeared.fulfill()
+            try await saved.more(row)
+        }
+        await fulfillment(of: [appeared], timeout: 5)
+        saved.invalidatePagination()
+        try XCTUnwrap(pending).respond(with: savedPage(["two"]))
+        try await first.value
+        try await returning.value
+        XCTAssertEqual(requests.count, 1, "Do not take over an invalidated cursor")
+        XCTAssertEqual(saved.items.map(\.id), ["one"])
+        XCTAssertEqual(saved.page, 2)
+        XCTAssertFalse(saved.hasLoadedContent)
+        XCTAssertFalse(saved.isLoadingMore)
+        XCTAssertFalse(saved.loadFailed)
+    }
+
+    @MainActor
+    func testSavedStoriesRecoverInterruptedInitialAndNextPages() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+        for paginating in [false, true] {
+            let requests = StoryRequestCounter()
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.path, paginating ? "/saved/page/2" : "/saved")
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                requests.increment()
+                if requests.count == 1 { throw URLError(.cancelled) }
+                let html = self.savedPage(paginating ? ["two"] : ["one"], more: !paginating)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+            }
+            if paginating { try await saved.more(saved.items.last) }
+            else { try await saved.loadIfEmpty() }
+            XCTAssertEqual(requests.count, 2, "Recover one interruption without another appearance")
+            XCTAssertEqual(saved.items.map(\.id), paginating ? ["one", "two"] : ["one"])
+            XCTAssertEqual(saved.page, paginating ? 3 : 2)
+            XCTAssertEqual(saved.hasMorePages, !paginating)
+            XCTAssertTrue(saved.hasLoadedContent)
+            XCTAssertFalse(saved.loadFailed)
+            XCTAssertNil(saved.failedPage)
+            XCTAssertFalse(saved.isLoading)
+            XCTAssertFalse(saved.isLoadingMore)
+        }
+    }
+
+    @MainActor
+    func testSavedStoriesOfferRetryAfterRepeatedInterruptions() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+        for paginating in [false, true] {
+            let requests = StoryRequestCounter()
+            WebpageURLProtocol.requestHandler = { _ in
+                requests.increment()
+                throw URLError(.cancelled)
+            }
+            await assertCancelled(Task {
+                if paginating { try await saved.more(saved.items.last) }
+                else { try await saved.loadIfEmpty() }
+            })
+            XCTAssertEqual(requests.count, 2, "Retry automatically only once")
+            XCTAssertTrue(saved.loadFailed, "An interrupted visible request needs the Try Again control")
+            XCTAssertEqual(saved.failedPage, paginating ? 2 : 1)
+            XCTAssertEqual(saved.items.map(\.id), paginating ? ["one"] : [])
+            XCTAssertEqual(saved.page, paginating ? 2 : 1, "Never advance an interrupted cursor")
+            XCTAssertEqual(saved.hasLoadedContent, paginating)
+            XCTAssertTrue(saved.hasAttemptedLoad)
+            XCTAssertFalse(saved.isLoading)
+            XCTAssertFalse(saved.isLoadingMore)
+
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.path, paginating ? "/saved/page/2" : "/saved")
+                let html = self.savedPage(paginating ? ["two"] : ["one"], more: !paginating)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+            }
+            // Match the Saved retry button's first-page versus next-page routing.
+            if saved.failedPage == 1 { try await saved.load() }
+            else { try await saved.more(saved.items.last) }
+            XCTAssertEqual(saved.items.map(\.id), paginating ? ["one", "two"] : ["one"])
+            XCTAssertEqual(saved.page, paginating ? 3 : 2)
+            XCTAssertFalse(saved.loadFailed)
+            XCTAssertNil(saved.failedPage)
+        }
+    }
+
+    @MainActor
+    func testSavedStoriesLeavingAnAppearanceDoesNotShowFailure() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+        let leaving = Task { try await saved.loadIfEmpty() }
+        leaving.cancel()
+        await assertCancelled(leaving)
+        XCTAssertFalse(saved.hasAttemptedLoad)
+        XCTAssertFalse(saved.hasLoadedContent)
+        XCTAssertFalse(saved.loadFailed)
+        XCTAssertNil(saved.failedPage)
+        XCTAssertFalse(saved.isLoading)
+
+        WebpageURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    Data(self.savedPage(["one"]).utf8))
+        }
+        try await saved.loadIfEmpty()
+        XCTAssertEqual(saved.items.map(\.id), ["one"])
+        WebpageURLProtocol.requestHandler = { _ in throw URLError(.cancelled) }
+        await assertCancelled(Task { try await saved.reload() })
+        XCTAssertEqual(saved.items.map(\.id), ["one"], "A refresh keeps the last loaded list")
+        XCTAssertTrue(saved.hasLoadedContent)
+        XCTAssertFalse(saved.isReloading)
+        XCTAssertFalse(saved.loadFailed)
+        XCTAssertNil(saved.failedPage)
+    }
+
+    @MainActor
+    func testSavedStoriesRejectLatePagesAfterUnsaveAndSignOut() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { PendingWebpageURLProtocol.onLoad = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+        for signedOut in [false, true] {
+            let started = expectation(description: "Saved page requested")
+            var pending: PendingWebpageURLProtocol?
+            PendingWebpageURLProtocol.onLoad = { request in
+                pending = request
+                started.fulfill()
+            }
+            let load = Task { try await saved.load() }
+            await fulfillment(of: [started], timeout: 5)
+            if signedOut { saved.invalidateContent() }
+            else { saved.confirm(shortID: "one", saved: false) }
+            try XCTUnwrap(pending).respond(with: savedPage(["one"]))
+            try await load.value
+            XCTAssertTrue(saved.items.isEmpty)
+            XCTAssertFalse(saved.isLoading)
+            XCTAssertFalse(saved.hasLoadedContent)
+        }
+    }
+
+    @MainActor
+    func testSavedStoriesSwitchAccountsAndClearConfirmations() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let coordinator = LobstersSessionCoordinator()
+        let dataStore = WKWebsiteDataStore.nonPersistent()
+        let session = LobstersSession(pageLoader: loader,
+            webClient: LobstersWebViewClient(dataStore: dataStore),
+            storyWebClient: LobstersWebViewClient(dataStore: dataStore),
+            avatarLoader: LobstersAvatarLoader(pageLoader: loader), coordinator: coordinator)
+        let source = LobstersSession(coordinator: coordinator)
+        session.setEntitlementAvailable(true)
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: LobstersCredentialStore.cookieName, .value: "local-test",
+            .domain: APIConfiguration.shared.baseURL.host!, .path: "/"
+        ]))
+        var html = savedPage(["one"])
+        WebpageURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            let body = url.path == "/saved" || url.path.hasPrefix("/saved/page/")
+                ? html : self.savedPage(["one"]).replacingOccurrences(of: "story saved", with: "story")
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+
+        await coordinator.didAuthenticate(username: "alice", cookie: cookie, source: source)
+        let first = try XCTUnwrap(session.savedStories(forProfile: "Alice"))
+        XCTAssertNil(session.savedStories(forProfile: "bob"))
+        try await first.load()
+        var story = try XCTUnwrap(first.items.first)
+        var profileRow = story
+        profileRow.user_saved = nil
+        profileRow.swipeStateRequestStartedAt = nil
+        XCTAssertEqual(session.isSaved(profileRow), true)
+        let now = Date()
+        coordinator.didSave(shortID: story.id, change: .init(enabled: false, confirmedAt: now), username: "alice")
+        XCTAssertFalse(try XCTUnwrap(session.isSaved(story)))
+        XCTAssertEqual(session.isSaved(profileRow), false)
+        XCTAssertTrue(first.items.isEmpty)
+        story.swipeStateRequestStartedAt = now.addingTimeInterval(1)
+        XCTAssertTrue(try XCTUnwrap(session.isSaved(story)), "Newer reads must supersede older confirmations")
+        try await first.load()
+        XCTAssertEqual(first.items.count, 1)
+        XCTAssertEqual(session.isSaved(profileRow), true, "A web save must supersede the older local removal")
+
+        html = savedPage(["two"], more: true)
+        try await first.reload()
+        XCTAssertEqual(session.isSaved(profileRow), true, "Missing from page one does not mean unsaved")
+        html = savedPage(["three"])
+        try await first.more(first.items.last)
+        XCTAssertEqual(session.isSaved(profileRow), false, "A complete refresh must reconcile removals")
+
+        html = savedPage(["other"], username: "bob")
+        await coordinator.didAuthenticate(username: "bob", cookie: cookie, source: source)
+        XCTAssertNil(session.savedStories(forProfile: "alice"))
+        let second = try XCTUnwrap(session.savedStories(forProfile: "bob"))
+        XCTAssertTrue(first.items.isEmpty)
+        XCTAssertTrue(second.items.isEmpty)
+        XCTAssertNil(session.isSaved(profileRow))
+        story.swipeStateRequestStartedAt = now
+        XCTAssertNil(session.isSaved(story), "Do not show Alice’s saved state while Bob’s feed loads")
+        try await second.load()
+        XCTAssertEqual(second.items.map(\.id), ["other"])
+        await coordinator.didSignOut(source: source)
+        XCTAssertNil(session.savedStories(forProfile: "bob"))
+        XCTAssertTrue(second.items.isEmpty)
+    }
+}
+
+extension WebpageFetcherTests {
+    @MainActor
+    func testFilteredSavedStoriesVerifyBookmarksOnTheirStoryPages() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let coordinator = LobstersSessionCoordinator()
+        let dataStore = WKWebsiteDataStore.nonPersistent()
+        let session = LobstersSession(pageLoader: loader,
+            webClient: LobstersWebViewClient(dataStore: dataStore),
+            storyWebClient: LobstersWebViewClient(dataStore: dataStore),
+            avatarLoader: LobstersAvatarLoader(pageLoader: loader), coordinator: coordinator)
+        let source = LobstersSession(coordinator: coordinator)
+        session.setEntitlementAvailable(true)
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: LobstersCredentialStore.cookieName, .value: "local-test",
+            .domain: APIConfiguration.shared.baseURL.host!, .path: "/"
+        ]))
+        let html = savedPage([])
+        var detail = savedPage(["ytdoms"])
+        var verifiedIDs: [String] = []
+        WebpageURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            let isSavedList = url.path == "/saved" || url.path.hasPrefix("/saved/page/")
+            if !isSavedList && url.path.hasPrefix("/s/") { verifiedIDs.append(url.lastPathComponent) }
+            let body = isSavedList ? html : detail
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+
+        await coordinator.didAuthenticate(username: "alice", cookie: cookie, source: source)
+        let first = try XCTUnwrap(session.savedStories(forProfile: "Alice"))
+        XCTAssertNil(session.savedStories(forProfile: "bob"))
+        var row = NewestStory.placeholder
+        row.short_id = "ytdoms"
+        coordinator.didSave(shortID: row.id, change: .init(enabled: true, confirmedAt: Date()), username: "alice")
+        try await first.load()
+        XCTAssertTrue(first.items.isEmpty)
+        XCTAssertEqual(session.isSaved(row), true, "Filtered stories retain their verified bookmark")
+        XCTAssertTrue(verifiedIDs.contains("ytdoms"))
+
+        for invalid in ["<body>Login</body>", savedPage(["ytdoms"], username: "bob"), savedPage(["other"])] {
+            detail = invalid
+            try await first.reload()
+            XCTAssertEqual(session.isSaved(row), true, "An unverified page must not clear a bookmark")
+            XCTAssertFalse(first.loadFailed, "Bookmark verification must not fail the Saved list")
+        }
+
+        detail = savedPage(["ytdoms"]).replacingOccurrences(of: "story saved", with: "story")
+        try await first.reload()
+        XCTAssertEqual(session.isSaved(row), false, "A verified story page can confirm a web removal")
+    }
+
+    @MainActor
+    func testLateBookmarkVerificationCannotUndoUnsaveOrSignOut() async throws {
+        for signOut in [false, true] {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [PendingWebpageURLProtocol.self]
+            let network = URLSession(configuration: config)
+            defer { PendingWebpageURLProtocol.onLoad = nil; network.invalidateAndCancel() }
+            let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+                throttle: LobstersRequestThrottle(minimumInterval: 0))
+            let coordinator = LobstersSessionCoordinator()
+            let dataStore = WKWebsiteDataStore.nonPersistent()
+            let session = LobstersSession(pageLoader: loader,
+                webClient: LobstersWebViewClient(dataStore: dataStore),
+                storyWebClient: LobstersWebViewClient(dataStore: dataStore),
+                avatarLoader: LobstersAvatarLoader(pageLoader: loader), coordinator: coordinator)
+            let source = LobstersSession(coordinator: coordinator)
+            session.setEntitlementAvailable(true)
+            let cookie = try XCTUnwrap(HTTPCookie(properties: [
+                .name: LobstersCredentialStore.cookieName, .value: "local-test",
+                .domain: APIConfiguration.shared.baseURL.host!, .path: "/"
+            ]))
+            PendingWebpageURLProtocol.onLoad = { $0.respond(with: "<body></body>") }
+            await coordinator.didAuthenticate(username: "alice", cookie: cookie, source: source)
+            let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
+            var row = NewestStory.placeholder
+            row.short_id = "one"
+            coordinator.didSave(shortID: row.id, change: .init(enabled: true, confirmedAt: Date()), username: "alice")
+            let requested = expectation(description: "Bookmark verification requested")
+            var pending: PendingWebpageURLProtocol?
+            PendingWebpageURLProtocol.onLoad = { request in
+                if request.request.url?.path.hasPrefix("/s/") == true {
+                    pending = request
+                    requested.fulfill()
+                } else {
+                    request.respond(with: self.savedPage([]))
+                }
+            }
+            let load = Task { try await saved.load() }
+            await fulfillment(of: [requested], timeout: 5)
+            // The page is committed, so its appearance can disappear while
+            // verification continues. Later writes and sign-out still win.
+            load.cancel()
+            if signOut { await coordinator.didSignOut(source: source) }
+            else { coordinator.didSave(shortID: row.id, change: .init(enabled: false, confirmedAt: Date()), username: "alice") }
+            try XCTUnwrap(pending).respond(with: savedPage(["one"]))
+            try await load.value
+            XCTAssertEqual(session.isSaved(row), signOut ? nil : false)
+            XCTAssertTrue(saved.items.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testSavedStoriesPreserveConfirmedInteractionsDuringOlderRequests() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { PendingWebpageURLProtocol.onLoad = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+        func scoredPage(_ ids: [String], score: Int = 1, more: Bool = false) -> String {
+            savedPage(ids, more: more).replacingOccurrences(of: "<h2",
+                with: "<div class='voters'><a class='upvoter'>\(score)</a></div><h2")
+        }
+        for (interaction, paginating) in [(LobstersSession.StoryInteraction.vote, false), (.vote, true),
+                                          (.hide, false), (.hide, true)] {
+            PendingWebpageURLProtocol.onLoad = { $0.respond(with: scoredPage(["one"], more: paginating)) }
+            try await saved.load()
+            let requested = expectation(description: "Older Saved page started")
+            var pending: PendingWebpageURLProtocol?
+            PendingWebpageURLProtocol.onLoad = { request in pending = request; requested.fulfill() }
+            let refresh = Task {
+                if paginating { try await saved.more(saved.items.last) }
+                else { try await saved.reload() }
+            }
+            await fulfillment(of: [requested], timeout: 5)
+            var confirmed = try XCTUnwrap(saved.items.first)
+            confirmed.score = 2
+            confirmed.score_is_hidden = true
+            saved.confirmInteraction(interaction, shortID: "one", enabled: true,
+                                     refreshedStory: interaction == .vote ? confirmed : nil)
+            let cursor = saved.page
+            try XCTUnwrap(pending).respond(with: scoredPage(paginating ? ["one", "two"] : ["one"]))
+            try await refresh.value
+            let row = try XCTUnwrap(saved.items.first)
+            XCTAssertEqual(row.score, interaction == .vote ? 2 : 1)
+            XCTAssertEqual(row.score_is_hidden, interaction == .vote)
+            XCTAssertEqual(row.user_upvoted, interaction == .vote)
+            XCTAssertEqual(row.user_hidden, interaction == .hide)
+            if interaction == .vote {
+                XCTAssertFalse(saved.hasLoadedContent, "A rank change requires a new cursor")
+                XCTAssertEqual(saved.page, cursor, "The older page must not advance the cursor")
+                XCTAssertEqual(saved.items.map(\.id), ["one"])
+            } else {
+                XCTAssertTrue(saved.hasLoadedContent)
+                XCTAssertEqual(saved.page, paginating ? cursor + 1 : 2)
+                XCTAssertEqual(saved.items.map(\.id), paginating ? ["one", "two"] : ["one"])
+            }
+
+            PendingWebpageURLProtocol.onLoad = { $0.respond(with: scoredPage(["one"], score: 3)) }
+            try await saved.reload()
+            XCTAssertEqual(saved.items.first?.score, 3, "A newer read supersedes the confirmation")
+            XCTAssertEqual(saved.items.first?.user_upvoted, false)
+            XCTAssertEqual(saved.items.first?.user_hidden, false)
+        }
+    }
+
+    @MainActor
+    func testSavedStoriesReloadRankedPagesAfterVote() async throws {
+        for unvoting in [true, false] {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [WebpageURLProtocol.self]
+            let network = URLSession(configuration: config)
+            defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+            let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+                throttle: LobstersRequestThrottle(minimumInterval: 0))
+            let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+            let initialIDs = (1...25).map { "row\($0)" }
+            let rankedIDs = unvoting ? Array(initialIDs.dropFirst()) + ["row26", "row1"] : ["row26"] + initialIDs
+            var rankChanged = false
+            var paths: [String] = []
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                paths.append(url.path)
+                let pageTwo = url.path == "/saved/page/2"
+                let ids = pageTwo ? [rankedIDs.last!] : rankChanged ? Array(rankedIDs.prefix(25)) : initialIDs
+                let html = self.savedPage(ids, more: !pageTwo)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+            }
+            try await saved.loadIfEmpty()
+            rankChanged = true
+            let revision = saved.revision
+            // The promoted saved story can be outside the loaded prefix.
+            saved.confirmInteraction(.vote, shortID: unvoting ? "row1" : "row26",
+                                     enabled: !unvoting, refreshedStory: nil)
+            XCTAssertEqual(saved.revision, revision + 1)
+            XCTAssertFalse(saved.hasLoadedContent)
+            XCTAssertEqual(saved.items.map(\.id), initialIDs, "Keep the displayed rows until the new page arrives")
+            try await saved.more(saved.items.last)
+            XCTAssertEqual(paths, ["/saved"], "Never use the old cursor after a rank change")
+            // Returning to Saved or its revision observer rebuilds page one first.
+            try await saved.loadIfEmpty()
+            try await saved.more(saved.items.last)
+            XCTAssertEqual(paths, ["/saved", "/saved", "/saved/page/2"])
+            XCTAssertEqual(saved.items.map(\.id), rankedIDs)
+            XCTAssertEqual(saved.items.count, 26)
+            XCTAssertFalse(saved.hasMorePages)
+        }
+    }
+}
+
+extension WebpageFetcherTests {
+    @MainActor
+    func testSavedFooterLoadsConsecutivePages() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: configuration)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+        let lastPage = expectation(description: "Visible Saved footer reaches page four")
+        var paths: [String] = []
+        WebpageURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(url.host ?? ""))
+            paths.append(url.path)
+            let page = Int(url.lastPathComponent) ?? 1
+            let html = self.savedPage(["page\(page)"], more: page < 4)
+            if page == 4 { lastPage.fulfill() }
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+        }
+        try await saved.loadIfEmpty()
+        let (window, previousKeyWindow) = try hostSavedStories(saved, session: LobstersSession())
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        await fulfillment(of: [lastPage], timeout: 10)
+        for _ in 0..<100 where saved.isLoadingMore {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(paths, ["/saved", "/saved/page/2", "/saved/page/3", "/saved/page/4"])
+        XCTAssertEqual(saved.items.map(\.id), ["page1", "page2", "page3", "page4"])
+        XCTAssertFalse(saved.hasMorePages)
+        XCTAssertFalse(saved.isLoadingMore)
+        XCTAssertFalse(saved.loadFailed)
+    }
+
+    @MainActor
+    func testTerminalSavedFooterFinishesBookmarkReconciliation() async throws {
+        XCTAssertTrue(["localhost", "127.0.0.1"].contains(APIConfiguration.shared.baseURL.host ?? ""))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: configuration)
+        defer { PendingWebpageURLProtocol.onLoad = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let coordinator = LobstersSessionCoordinator()
+        let dataStore = WKWebsiteDataStore.nonPersistent()
+        let session = LobstersSession(pageLoader: loader,
+            webClient: LobstersWebViewClient(dataStore: dataStore),
+            storyWebClient: LobstersWebViewClient(dataStore: dataStore),
+            avatarLoader: LobstersAvatarLoader(pageLoader: loader), coordinator: coordinator)
+        let source = LobstersSession(coordinator: coordinator)
+        session.setEntitlementAvailable(true)
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: LobstersCredentialStore.cookieName, .value: "local-test",
+            .domain: APIConfiguration.shared.baseURL.host!, .path: "/"
+        ]))
+        PendingWebpageURLProtocol.onLoad = { $0.respond(with: self.savedPage([])) }
+        await coordinator.didAuthenticate(username: "alice", cookie: cookie, source: source)
+        let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
+        var profileRow = NewestStory.placeholder
+        profileRow.short_id = "ytdoms"
+        profileRow.user_saved = nil
+        profileRow.swipeStateRequestStartedAt = nil
+        coordinator.didSave(shortID: profileRow.id,
+            change: .init(enabled: true, confirmedAt: Date()), username: "alice")
+        let requested = expectation(description: "Final page verifies bookmark removed outside Claw")
+        var pending: PendingWebpageURLProtocol?
+        PendingWebpageURLProtocol.onLoad = { request in
+            switch request.request.url?.path {
+            case "/saved": request.respond(with: self.savedPage(["one"], more: true))
+            case "/saved/page/2": request.respond(with: self.savedPage(["two"]))
+            case "/s/ytdoms":
+                pending = request
+                requested.fulfill()
+            default: request.respond(with: self.savedPage([]))
+            }
+        }
+        try await saved.load()
+        XCTAssertEqual(session.isSaved(profileRow), true)
+        let (window, previousKeyWindow) = try hostSavedStories(saved, session: session)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        await fulfillment(of: [requested], timeout: 10)
+        for _ in 0..<50 where saved.isLoadingMore {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if saved.isLoadingMore {
+            try XCTUnwrap(pending).respond(with: savedPage(["ytdoms"]).replacingOccurrences(of: "story saved", with: "story"))
+            for _ in 0..<100 where saved.isLoadingMore {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        XCTAssertEqual(saved.items.map(\.id), ["one", "two"])
+        XCTAssertFalse(saved.hasMorePages)
+        XCTAssertFalse(saved.isLoadingMore)
+        XCTAssertEqual(session.isSaved(profileRow), false,
+            "Finishing the final page must reconcile the external unsave before the footer task ends")
+    }
+
+    @MainActor
+    private func hostSavedStories(_ saved: SavedStoriesFetcher, session: LobstersSession) throws -> (UIWindow, UIWindow?) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let content = NavigationStack {
+            ScrollView { SavedStoriesView(saved: saved) }
+        }
+        .environment(SettingsV2())
+        .environmentObject(session)
+        .environmentObject(StoreKitModel.pro)
+        .environmentObject(ObservableURL())
+        .modelContainer(PersistenceControllerV2(inMemory: true).container)
+        window.rootViewController = UIHostingController(rootView: content)
+        window.makeKeyAndVisible()
+        return (window, previousKeyWindow)
     }
 }
