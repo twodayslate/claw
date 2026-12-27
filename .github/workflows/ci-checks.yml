@@ -3,8 +3,8 @@ name: CI checks
 on:
   pull_request:
     paths:
-      - .github/workflows/ci-checks.yml
-      - .github/workflows/testflight.yml
+      - .github/workflows/**
+      - Configuration/TestFlightExportOptions.plist
       - scripts/CI/**
   workflow_call:
 

@@ -6,6 +6,7 @@
 //
 
 import XCTest
+import UIKit
 import WebKit
 import SwiftSoup
 import Security
@@ -1775,6 +1776,24 @@ class clawTests: XCTestCase {
         }
 
         let client = LobstersWebViewClient(dataStore: .nonPersistent())
+        // Exercise the real login redirect in a visible WebKit view. An
+        // offscreen view can be suspended between the POST and the new page.
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        controller.view = client.webView
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            client.webView.stopLoading()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKey()
+        }
+        XCTAssertTrue(client.webView.window === window)
         _ = try await client.load(configuration.loginURL())
         let submitted = try await client.callAsyncJavaScriptWaitingForNavigation(
             """

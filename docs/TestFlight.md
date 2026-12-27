@@ -3,8 +3,8 @@
 The TestFlight workflow archives and uploads Claw when `master`, the default
 branch, receives a push. It can also be run manually against `master`.
 Pull requests do not trigger TestFlight. The separate `CI checks` workflow
-validates changes to the CI scripts and workflows on Ubuntu. TestFlight runs
-the same checks before publishing.
+validates changes to the CI scripts, workflows and export plist on Ubuntu.
+TestFlight runs the same checks before publishing.
 
 Publishing uses GitHub's standard hosted `xcode-27` macOS runner with Xcode 27.3,
 matching NetUtils. Configuration checks use hosted Ubuntu. Standard hosted
