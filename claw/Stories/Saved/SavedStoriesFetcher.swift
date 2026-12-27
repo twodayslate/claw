@@ -50,7 +50,8 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
         let url = APIConfiguration.shared.savedWebpageURL(page: number)
         let started = Date()
         do {
-            let loaded = try await pageLoader.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            let loaded = try await loadStoryPage(request, using: pageLoader, generation: generation)
             // A redirect to a public feed or login must never become a saved list.
             guard loaded.response.url == url else { throw LobstersPageLoaderError.invalidResponse }
             let result = try await StoryListHTMLParser.parseSaved(loaded.html, pageURL: url, username: username)
@@ -80,11 +81,8 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
             await didLoadPage?(self, stories.stories, started)
         } catch {
             guard isCurrentContentGeneration(generation) else { return }
-            if !Task.isCancelled && !(error is CancellationError) {
-                failedPage = number
-                loadFailed = true
-            }
-            throw error
+            defer { if loadFailed { failedPage = number } }
+            try handleStoryPageError(error, generation: generation)
         }
     }
 

@@ -117,18 +117,23 @@ class GenericArrayFetcher<T: Hashable & Codable>: ObservableObject {
     }
 }
 
-// Keep feed publication consistent across Hottest, Newest, and Tags.
+// Keep feed publication consistent across Hottest, Newest, Tags, and Saved.
 // Callers validate their request generation before applying a page.
 extension GenericArrayFetcher where T == NewestStory {
     func loadStoryPage(_ url: URL, using loader: LobstersPageLoader,
                        generation: UInt) async throws -> LoadedLobstersPage {
+        try await loadStoryPage(URLRequest(url: url), using: loader, generation: generation)
+    }
+
+    func loadStoryPage(_ request: URLRequest, using loader: LobstersPageLoader,
+                       generation: UInt) async throws -> LoadedLobstersPage {
         do {
-            return try await loader.load(url)
+            return try await loader.load(request)
         } catch is CancellationError where !Task.isCancelled && (!hasLoadedContent || isLoadingMore)
             && isCurrentContentGeneration(generation) {
             // A visible feed or last row won't get another appearance task.
             // Retry one interrupted request through the normal throttle.
-            return try await loader.load(url)
+            return try await loader.load(request)
         }
     }
 
