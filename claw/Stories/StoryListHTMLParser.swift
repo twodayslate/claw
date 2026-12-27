@@ -35,8 +35,14 @@ struct ParsedStoryList: Sendable {
 }
 
 struct StoryListHTMLParser {
+    struct BookmarkPagination: Sendable {
+        let hasNext: Bool
+        let lastSubmittedAt: Date?
+    }
+
     struct Bookmarks: Sendable {
         let token: String
+        let pagination: BookmarkPagination
         var saved: [String: Bool] = [:]
         var merged: Set<String> = []
     }
@@ -47,8 +53,14 @@ struct StoryListHTMLParser {
             guard try document.body()?.attr("data-username") == username,
                   let token = try document.select("meta[name=csrf-token]").first()?.attr("content"),
                   !token.isEmpty else { throw LobstersPageLoaderError.invalidResponse }
-            var result = Bookmarks(token: token)
-            for row in try document.select("li[id^=story_]").array() {
+            let rows = try document.select("li[id^=story_]").array()
+            let timestamp = try rows.last?.select(".byline time").first()?.attr("data-at-unix")
+            let pagination = BookmarkPagination(
+                hasNext: try !document.select("a[rel=next]").isEmpty(),
+                lastSubmittedAt: timestamp.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
+            )
+            var result = Bookmarks(token: token, pagination: pagination)
+            for row in rows {
                 let id = String(row.id().dropFirst("story_".count))
                 if try !row.select("span.merge").isEmpty() { result.merged.insert(id) }
                 guard let form = try row.select("form.saver").first(),

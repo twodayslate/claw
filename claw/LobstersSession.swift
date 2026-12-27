@@ -100,7 +100,8 @@ final class LobstersSession: ObservableObject {
             mergedPageChecks.removeAll()
         }
     }
-    private var mergedPageChecks: [StoryListPage: Task<Bool, Never>] = [:]
+    private typealias BookmarkPagination = StoryListHTMLParser.BookmarkPagination
+    private var mergedPageChecks: [StoryListPage: Task<BookmarkPagination?, Never>] = [:]
     @Published private(set) var avatarURL: URL?
     @Published private(set) var avatarImage: UIImage?
     @Published private(set) var activeAction: Action?
@@ -466,11 +467,11 @@ final class LobstersSession: ObservableObject {
         for story in page where (states[story.id]?.confirmedAt ?? .distantPast) <= started {
             states[story.id] = .init(isSaved: true, confirmedAt: started, isMerged: story.isMerged == true)
         }
-        let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
         let complete = !list.hasMorePages && list.skippedStoryCount == 0
         if complete {
             // Tag filters can hide a bookmark. Fetching its discussion to check
             // would mark comments read, so wait for a normal, newer response.
+            let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
             let ids = Set(list.items.map(\.id))
             // Keep the last confirmation time so a newer feed can still establish
             // an unsave. The final request covers rows loaded between pages.
@@ -484,10 +485,11 @@ final class LobstersSession: ObservableObject {
         savedStates = states
         // Saved only lists the headline of each topic. A merged headline may
         // represent an external save, and a complete list can reveal removals.
-        // Recheck visible submissions without treating a missing ID as unsaved.
+        // Recheck against this page's start time, including submissions loaded
+        // after page one. A missing ID alone doesn't establish an unsave.
         if (complete || page.contains { $0.isMerged == true }),
-           firstRequest > (mergedBookmarksChangedAt ?? .distantPast) {
-            mergedBookmarksChangedAt = firstRequest
+           started > (mergedBookmarksChangedAt ?? .distantPast) {
+            mergedBookmarksChangedAt = started
         }
     }
 
@@ -522,7 +524,9 @@ final class LobstersSession: ObservableObject {
               let username, let generation = try? authenticatedGeneration(),
               let cookie = try? credentialStore.loadCookie(for: baseURL),
               !cookie.isSecure || baseURL.scheme == "https" else { return }
-        for page in bookmarkPages(for: row, desiredState: nil) {
+        var pages = bookmarkPages(for: row, desiredState: nil).makeIterator()
+        var next = pages.next()
+        while let page = next {
             guard !Task.isCancelled, isCurrentSession(generation), revision == mergedBookmarksChangedAt,
                   needsMergedBookmarkCheck(row) else { return }
             let check = mergedPageChecks[page] ?? Task {
@@ -530,17 +534,18 @@ final class LobstersSession: ObservableObject {
                                       generation: generation, revision: revision)
             }
             mergedPageChecks[page] = check
-            guard await check.value else { return }
+            guard let pagination = await check.value else { return }
+            next = nextSubmissionPage(for: row, after: page, pagination: pagination) ?? pages.next()
         }
     }
 
     private func checkMergedPage(_ page: StoryListPage, username: String, cookie: StoredLobstersCookie,
-                                 generation: UInt, revision: Date) async -> Bool {
+                                 generation: UInt, revision: Date) async -> BookmarkPagination? {
         let started = Date()
         do {
             try Task.checkCancellation()
             let bookmarks = try await loadBookmarks(on: page, username: username, cookie: cookie)
-            guard isCurrentSession(generation), revision == mergedBookmarksChangedAt else { return false }
+            guard isCurrentSession(generation), revision == mergedBookmarksChangedAt else { return nil }
             var states = savedStates
             for id in bookmarks.merged {
                 guard let saved = bookmarks.saved[id],
@@ -548,14 +553,28 @@ final class LobstersSession: ObservableObject {
                 states[id] = .init(isSaved: saved, confirmedAt: started, isMerged: true)
             }
             savedStates = states
-            return true
+            return bookmarks.pagination
         } catch {
             // Keep the action neutral and allow another appearance to retry.
             if isCurrentSession(generation), revision == mergedBookmarksChangedAt {
                 mergedPageChecks[page] = nil
             }
-            return false
+            return nil
         }
+    }
+
+    // Allow one page of movement beyond the original Newest page. Tag filters
+    // can push a story deeper into the unfiltered profile, so keep going if
+    // even the last submission on this page is as recent as the target.
+    private func nextSubmissionPage(for story: NewestStory, after page: StoryListPage,
+                                    pagination: BookmarkPagination) -> StoryListPage? {
+        guard pagination.hasNext, case .newest(let depth) = story.listPage,
+              case .submitted(let user, let number) = page else { return nil }
+        if number > depth {
+            guard let last = pagination.lastSubmittedAt, let target = story.submittedAt,
+                  last >= target else { return nil }
+        }
+        return .submitted(user, number + 1)
     }
 
     /// Ranking changes and new submissions can move a retained story across
@@ -585,10 +604,7 @@ final class LobstersSession: ObservableObject {
             authorFallback = number > 2 ? .submitted(author, 1) : nil
         case .newest, .hidden: break
         }
-        if let authorFallback {
-            pages.append(authorFallback)
-            if case .newest = source { pages.append(.submitted(user, 2)) }
-        }
+        if let authorFallback { pages.append(authorFallback) }
         // Another client may have hidden a story after the list loaded.
         if story.user_hidden != true { pages.append(.hidden) }
         return pages
@@ -608,7 +624,9 @@ final class LobstersSession: ObservableObject {
                 throw SessionError.storyPageUnavailable
             }
             var match: StoryListHTMLParser.Bookmarks?
-            for page in bookmarkPages(for: story, desiredState: desiredState) {
+            var pages = bookmarkPages(for: story, desiredState: desiredState).makeIterator()
+            var next = pages.next()
+            while let page = next {
                 try Task.checkCancellation()
                 guard isCurrentSession(generation) else { throw SessionError.signedOut }
                 let bookmarks = try await loadBookmarks(on: page, username: username, cookie: cookie)
@@ -616,6 +634,7 @@ final class LobstersSession: ObservableObject {
                     match = bookmarks
                     break
                 }
+                next = nextSubmissionPage(for: story, after: page, pagination: bookmarks.pagination) ?? pages.next()
             }
             guard let form = match, let desired = desiredState ?? form.saved[shortID].map({ !$0 }) else {
                 throw SessionError.storyPageUnavailable

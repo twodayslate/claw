@@ -1075,12 +1075,12 @@ class clawUITests: XCTestCase {
             try await Task.sleep(for: .milliseconds(500))
         }
         XCTAssertTrue(try storyActionState(storyID: id).hidden)
-        // Hide uses the discussion. The subsequent bookmark must leave that
-        // read timestamp alone, even though the submission is now hidden.
-        let before = try await linkTargetReadTimestamp()
         row.press(forDuration: 1.2)
         let save = app.buttons["story-save-\(id)"].firstMatch
         waitForLabel("Save", on: save)
+        // The server can report Hidden before Claw finishes the Hide action.
+        // Measure only the bookmark, once the menu is ready to submit it.
+        let before = try await linkTargetReadTimestamp()
         save.tap()
         for _ in 0..<40 {
             if try storyActionState(storyID: id).saved { break }

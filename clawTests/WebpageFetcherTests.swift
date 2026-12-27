@@ -2984,7 +2984,11 @@ extension WebpageFetcherTests {
                 (.hottest(2), nil, "unsave", ["/page/2", "/page/3", ""]),
                 (.tag(["ios"], 2), nil, "save", ["/t/ios/page/2", "/t/ios/page/3", "/t/ios"]),
                 (.saved(1), nil, "unsave", ["/saved", "/saved/page/2"]),
-                (.newest(2), nil, "save", [first, second])
+                (.newest(2), nil, "save", [first, second]),
+                (.newest(3), nil, "unsave", [first, second, third]),
+                (.newest(1), nil, "save", [first, second, third]),
+                (.newest(1), nil, "unsave", [first, second, "/hidden"]),
+                (.newest(5), nil, "save", [first, second, "/hidden"])
             ]
             for (index, scenario) in cases.enumerated() {
                 var row = NewestStory.placeholder
@@ -3004,10 +3008,17 @@ extension WebpageFetcherTests {
                         body = #"{"saved":\#(scenario.action == "save")}"#
                     } else {
                         let found = path == scenario.lookups.last
+                        // The profile can include newer stories filtered out of Newest.
+                        let filtered = scenario.page == .newest(1)
+                        let timestamp = scenario.lookups.contains(third) ? "1700000000" : "1500000000"
+                        let byline = filtered ? #"<span class="byline"><time data-at-unix="\#(timestamp)"></time></span>"# : ""
+                        let next = path == first || (path == second && (filtered || scenario.lookups.contains(third)))
+                            ? #"<a rel="next" href="/unused">Next</a>"# : ""
                         body = """
                         <meta name="csrf-token" content="\(found ? "matching-token" : "other-token")">
                         <body data-username="alice">
-                        <li id="story_\(found ? row.id : "other")"><form class="saver" action="\(postPath)"></form></li>
+                        <li id="story_\(found ? row.id : "other")">\(byline)<form class="saver" action="\(postPath)"></form></li>
+                        \(next)
                         </body>
                         """
                     }
@@ -3017,6 +3028,50 @@ extension WebpageFetcherTests {
                 XCTAssertEqual(paths, scenario.lookups + [postPath])
                 XCTAssertEqual(session.isSaved(row), scenario.action == "save")
             }
+        }
+    }
+
+    @MainActor
+    func testLaterSavedPageRechecksMergedNewestRowsLoadedBetweenPages() async throws {
+        try await withBookmarkSession { session, _ in
+            let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
+            let profile = "/~test/stories"
+            var lookups: [String] = []
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(request.httpMethod, "GET")
+                let body: String
+                if url.path == "/saved" || url.path == "/saved/page/2" {
+                    let id = url.path == "/saved" ? "other" : "lead"
+                    body = self.savedPage([id], more: true).replacingOccurrences(
+                        of: "<h2", with: "<span class='merge'>2</span><h2")
+                } else {
+                    lookups.append(url.path)
+                    let content = url.path == "\(profile)/page/3"
+                        ? #"<li id="story_sub"><span class="merge">merged</span><form class="saver" action="/stories/sub/unsave"></form></li>"#
+                        : #"<a rel="next" href="/unused">Next</a>"#
+                    body = #"<meta name="csrf-token" content="token"><body data-username="alice">\#(content)</body>"#
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+            try await saved.load()
+            var sub = NewestStory.placeholder
+            sub.short_id = "sub"
+            sub.listPage = .newest(3)
+            sub.submitter_user = "test"
+            sub.isMerged = true
+            sub.user_saved = false
+            sub.swipeStateRequestStartedAt = Date()
+            XCTAssertEqual(session.isSaved(sub), false)
+
+            // Another client saves the topic before its headline appears on page two.
+            try await saved.more(saved.items.last)
+            XCTAssertTrue(saved.hasMorePages)
+            XCTAssertEqual(saved.items.map(\.id), ["other", "lead"])
+            XCTAssertNil(session.isSaved(sub))
+            await session.refreshMergedBookmarks(for: sub)
+            XCTAssertEqual(session.isSaved(sub), true)
+            XCTAssertEqual(lookups, [profile, "\(profile)/page/2", "\(profile)/page/3"])
         }
     }
 

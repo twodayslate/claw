@@ -52,10 +52,12 @@ extension GenericStory {
         score_is_unavailable == true ? "—" : (score_is_hidden == true ? "~" : String(score))
     }
     
-    var time_ago: String {
-        let isoDate = self.created_at
+    var submittedAt: Date? {
+        storyTimestampFormatter.date(from: created_at)
+    }
 
-        if let date = storyTimestampFormatter.date(from: isoDate) {
+    var time_ago: String {
+        if let date = submittedAt {
             let minutes = abs(date.timeIntervalSinceNow/60)
             if minutes < 60 {
                 if minutes == 1 {
