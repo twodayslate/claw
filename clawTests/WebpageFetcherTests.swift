@@ -2795,8 +2795,12 @@ extension WebpageFetcherTests {
         XCTAssertFalse(try XCTUnwrap(session.isSaved(story)))
         XCTAssertEqual(session.isSaved(profileRow), false)
         XCTAssertTrue(first.items.isEmpty)
+        html = savedPage([])
+        try await first.reload()
+        XCTAssertEqual(session.isSaved(profileRow), false, "An empty list must preserve a confirmed unsave")
         story.swipeStateRequestStartedAt = now.addingTimeInterval(1)
         XCTAssertTrue(try XCTUnwrap(session.isSaved(story)), "Newer reads must supersede older confirmations")
+        html = savedPage(["one"])
         try await first.load()
         XCTAssertEqual(first.items.count, 1)
         XCTAssertEqual(session.isSaved(profileRow), true, "A web save must supersede the older local removal")
@@ -2865,16 +2869,24 @@ extension WebpageFetcherTests {
         XCTAssertEqual(session.isSaved(row), true, "An incomplete list cannot invalidate a bookmark")
 
         html = savedPage([])
-        for _ in 0..<2 {
-            try await saved.reload()
-            XCTAssertTrue(saved.items.isEmpty)
-            XCTAssertNil(session.isSaved(row), "An old feed row cannot resolve a missing bookmark")
-        }
-        var fresh = row
-        fresh.swipeStateRequestStartedAt = Date()
-        XCTAssertEqual(session.isSaved(fresh), true, "A newer response can confirm a filtered bookmark")
-        fresh.user_saved = false
-        XCTAssertEqual(session.isSaved(fresh), false, "A newer response can confirm an external removal")
+        try await saved.reload()
+        XCTAssertTrue(saved.items.isEmpty)
+        XCTAssertNil(session.isSaved(row), "An old feed row cannot resolve a missing bookmark")
+
+        // Removing a tag filter can make the saved story visible in Hottest again.
+        let hottest = HottestFetcher(pageLoader: loader)
+        html = savedPage([row.id])
+        try await hottest.load()
+        let feedRow = try XCTUnwrap(hottest.items.first)
+        XCTAssertEqual(session.isSaved(feedRow), true)
+
+        // An external unsave leaves Saved empty a second time, but the feed is now stale.
+        html = savedPage([])
+        try await saved.reload()
+        XCTAssertNil(session.isSaved(feedRow), "A second refresh must invalidate the intervening Hottest row")
+        html = savedPage([row.id]).replacingOccurrences(of: "story saved", with: "story")
+        try await hottest.reload()
+        XCTAssertEqual(session.isSaved(try XCTUnwrap(hottest.items.first)), false)
 
         html = savedPage([row.id])
         try await saved.reload()

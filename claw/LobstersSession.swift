@@ -442,7 +442,8 @@ final class LobstersSession: ObservableObject {
             // would mark comments read, so wait for a normal, newer response.
             let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
             let ids = Set(list.items.map(\.id))
-            for (id, bookmark) in savedStates where bookmark.isSaved == true && bookmark.asOf <= firstRequest {
+            // Update the timestamp even for unknown bookmarks. A feed may have loaded since the last refresh.
+            for (id, bookmark) in savedStates where bookmark.isSaved != false && bookmark.asOf <= firstRequest {
                 if !ids.contains(id) {
                     states[id] = .init(isSaved: nil, asOf: firstRequest)
                 }
