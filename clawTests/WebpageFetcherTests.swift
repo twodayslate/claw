@@ -3160,6 +3160,7 @@ extension WebpageFetcherTests {
         let hottest = HottestFetcher(pageLoader: loader)
         try await hottest.load()
         let feedRow = try XCTUnwrap(hottest.items.first)
+        await session.refreshBookmark(for: feedRow)
         XCTAssertEqual(session.isSaved(feedRow), true)
 
         let (window, previousKeyWindow) = try hostSavedStories(saved, session: session)

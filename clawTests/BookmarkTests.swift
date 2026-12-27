@@ -431,6 +431,96 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testFirstMergedObservationOnlyRechecksConflictingOlderBookmarks() {
+        let store = BookmarkStore(username: "alice", pageLoader: .shared)
+        let ordinary = bookmarkRow("ordinary", .newest(1))
+        let sub = bookmarkRow("sub", .newest(1), merged: true)
+        store.observe(ordinary)
+        store.observe(sub)
+        store.observe(bookmarkRow("other", .hottest(1), merged: true))
+        XCTAssertFalse(store.needsRefresh(sub))
+
+        var lead = bookmarkRow("lead", .hottest(1), merged: true)
+        lead.user_saved = true
+        store.observe(lead)
+        XCTAssertTrue(store.needsRefresh(sub))
+        XCTAssertFalse(store.needsRefresh(ordinary))
+        XCTAssertFalse(store.needsRefresh(lead))
+    }
+
+    @MainActor
+    func testFeedChangeRechecksRetainedMergedSubmissionOnce() async throws {
+        try await withBookmarkSession { session, _ in
+            let sub = bookmarkRow("sub", .newest(1), merged: true)
+            let lead = bookmarkRow("lead", .hottest(1), merged: true)
+            await session.refreshBookmark(for: sub)
+            await session.refreshBookmark(for: lead)
+            XCTAssertEqual(session.isSaved(sub), false)
+            let site = BookmarkSite { path, saved in
+                XCTAssertEqual(path, "/~test/stories")
+                return form("sub", saved: saved, merged: true)
+            }
+            for saved in [true, false] {
+                site.saved = saved
+                var fresh = bookmarkRow("lead", .hottest(1), merged: true)
+                fresh.user_saved = saved
+                await session.refreshBookmark(for: fresh)
+                XCTAssertEqual(session.isSaved(lead), saved)
+                XCTAssertNil(session.isSaved(sub))
+                await session.refreshBookmark(for: sub)
+                XCTAssertEqual(session.isSaved(sub), saved)
+
+                // Neither a late response nor another read of the same state
+                // should send the submission back to the server.
+                await session.refreshBookmark(for: lead)
+                fresh.swipeStateRequestStartedAt = Date()
+                await session.refreshBookmark(for: fresh)
+                await session.refreshBookmark(for: sub)
+                XCTAssertEqual(session.isSaved(sub), saved)
+                XCTAssertEqual(site.paths, ["/~test/stories"])
+                site.paths.removeAll()
+            }
+        }
+    }
+
+    @MainActor
+    func testSplitRechecksFormerHeadlineEvenWhenSubmissionStaysSaved() async throws {
+        for reloadBeforeAction in [true, false] {
+            try await withBookmarkSession { session, _ in
+                let lead = bookmarkRow("lead", .hottest(1), merged: true)
+                let sub = bookmarkRow("sub", .newest(1), merged: true)
+                await session.refreshBookmark(for: lead)
+                await session.refreshBookmark(for: sub)
+                var split = false
+                let site = BookmarkSite { path, saved in
+                    switch path {
+                    case "": return form("lead", saved: saved && !split, merged: !split)
+                    case "/~test/stories": return form("sub", saved: saved, merged: !split)
+                    default: throw URLError(.badURL)
+                    }
+                }
+                try await session.saveFromList(sub, desiredState: true)
+                await session.refreshBookmark(for: lead)
+                XCTAssertEqual(session.isSaved(lead), true)
+
+                split = true
+                if reloadBeforeAction {
+                    var detached = bookmarkRow("sub", .newest(1))
+                    detached.user_saved = true
+                    await session.refreshBookmark(for: detached)
+                    XCTAssertNil(session.isSaved(lead))
+                }
+                try await session.saveFromList(sub, desiredState: nil)
+                XCTAssertFalse(site.saved)
+                XCTAssertNil(session.isSaved(lead))
+                await session.refreshBookmark(for: lead)
+                XCTAssertEqual(session.isSaved(lead), false)
+                XCTAssertEqual(site.paths.last, "")
+            }
+        }
+    }
+
+    @MainActor
     func testSplitDoesNotForwardSaveToFormerHeadline() async throws {
         try await withBookmarkSession { session, _ in
             let html = """

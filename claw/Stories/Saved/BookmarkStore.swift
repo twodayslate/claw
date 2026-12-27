@@ -84,17 +84,36 @@ final class BookmarkStore {
         record(story.short_id, saved: saved, started: started, merged: story.isMerged)
     }
 
-    func record(_ id: String, saved: Bool, started: Date, merged: Bool? = nil) {
-        guard started >= completeThrough, started > (entries[id]?.started ?? .distantPast) else { return }
-        entries[id] = Entry(state: State(saved), started: started,
-                            merged: merged ?? entries[id]?.merged ?? false)
+    enum Source { case observation, confirmation, recheck }
+
+    func record(_ id: String, saved: Bool, started: Date, merged: Bool? = nil,
+                source: Source = .observation) {
+        let previous = entries[id]
+        guard started >= completeThrough, started > (previous?.started ?? .distantPast) else { return }
+        let entry = Entry(state: State(saved), started: started, merged: merged ?? previous?.merged ?? false)
+        entries[id] = entry
+
+        // A recheck resolves an existing revision. It must not cancel sibling lookups.
+        guard source != .recheck else { return }
+        if entry.merged && (source == .confirmation || previous?.merged == false) {
+            // A write or a newly detected merge can affect feeds that predate the merge.
+            resetChecks(at: started, discoverMerges: true)
+        } else if previous?.merged == true {
+            // A split can leave the bookmark on just one submission, even
+            // when the saved flag on this particular row did not change.
+            if !entry.merged || previous?.state != entry.state { resetChecks(at: started) }
+        } else if entry.merged && entries.values.contains(where: {
+            $0.merged && $0.started < started && $0.state != entry.state
+        }) {
+            // First sight of a merged row contradicts an older merged row.
+            resetChecks(at: started)
+        }
     }
 
     func confirm(_ id: String, saved: Bool, merged: Bool?) {
         let now = Date()
         // An absent form provides a token but no proof this is a standalone story.
-        record(id, saved: saved, started: now, merged: merged != false)
-        if merged != false { resetChecks(at: now, discoverMerges: true) }
+        record(id, saved: saved, started: now, merged: merged != false, source: .confirmation)
         savedStories.confirm(shortID: id, saved: saved)
     }
 
@@ -104,11 +123,10 @@ final class BookmarkStore {
         }
         let complete = !savedStories.hasMorePages && savedStories.skippedStoryCount == 0
         if complete {
-            // Filters can conceal a saved story. Absence invalidates a positive
-            // observation, but never proves an unsave or overrides a newer write.
-            let firstRequest = savedStories.items.first?.swipeStateRequestStartedAt ?? started
+            // Filters can conceal bookmarks, so absence only invalidates positive
+            // observations through the last request. A local write restarts pagination.
             let listed = Set(savedStories.items.map(\.id))
-            for (id, entry) in entries where entry.state == .saved && entry.started <= firstRequest {
+            for (id, entry) in entries where entry.state == .saved && entry.started <= started {
                 if !listed.contains(id) { entries[id]?.state = .unknown }
             }
             completeThrough = started
@@ -118,10 +136,11 @@ final class BookmarkStore {
     }
 
     private func resetChecks(at date: Date?, discoverMerges: Bool = false) {
+        // Rows in one response share a timestamp and can reveal both a split and a merge.
+        if discoverMerges, let date { possibleMerge = max(possibleMerge, date) }
         if let date, let revision, date <= revision { return }
         for task in checks.values { task.cancel() }
         checks.removeAll()
-        if discoverMerges, let date { possibleMerge = date }
         revision = date
     }
 
@@ -136,7 +155,8 @@ final class BookmarkStore {
                     let result = try await client.load(page)
                     guard let self, self.revision == revision else { return nil }
                     for (id, saved) in result.saved {
-                        self.record(id, saved: saved, started: started, merged: result.merged.contains(id))
+                        self.record(id, saved: saved, started: started, merged: result.merged.contains(id),
+                                    source: .recheck)
                     }
                     return result.pagination
                 } catch {
