@@ -4,6 +4,7 @@
 //
 
 import Combine
+import SwiftUI
 import XCTest
 import Security
 import WebKit
@@ -2919,6 +2920,9 @@ extension WebpageFetcherTests {
             }
             let load = Task { try await saved.load() }
             await fulfillment(of: [requested], timeout: 5)
+            // The page is committed, so its appearance can disappear while
+            // verification continues. Later writes and sign-out still win.
+            load.cancel()
             if signOut { await coordinator.didSignOut(source: source) }
             else { coordinator.didSave(shortID: row.id, change: .init(enabled: false, confirmedAt: Date()), username: "alice") }
             try XCTUnwrap(pending).respond(with: savedPage(["one"]))
@@ -3025,5 +3029,86 @@ extension WebpageFetcherTests {
             XCTAssertEqual(saved.items.count, 26)
             XCTAssertFalse(saved.hasMorePages)
         }
+    }
+}
+
+extension WebpageFetcherTests {
+    @MainActor
+    func testTerminalSavedFooterFinishesBookmarkReconciliation() async throws {
+        XCTAssertTrue(["localhost", "127.0.0.1"].contains(APIConfiguration.shared.baseURL.host ?? ""))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PendingWebpageURLProtocol.self]
+        let network = URLSession(configuration: configuration)
+        defer { PendingWebpageURLProtocol.onLoad = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let coordinator = LobstersSessionCoordinator()
+        let dataStore = WKWebsiteDataStore.nonPersistent()
+        let session = LobstersSession(pageLoader: loader,
+            webClient: LobstersWebViewClient(dataStore: dataStore),
+            storyWebClient: LobstersWebViewClient(dataStore: dataStore),
+            avatarLoader: LobstersAvatarLoader(pageLoader: loader), coordinator: coordinator)
+        let source = LobstersSession(coordinator: coordinator)
+        session.setEntitlementAvailable(true)
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: LobstersCredentialStore.cookieName, .value: "local-test",
+            .domain: APIConfiguration.shared.baseURL.host!, .path: "/"
+        ]))
+        PendingWebpageURLProtocol.onLoad = { $0.respond(with: self.savedPage([])) }
+        await coordinator.didAuthenticate(username: "alice", cookie: cookie, source: source)
+        let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
+        var profileRow = NewestStory.placeholder
+        profileRow.short_id = "ytdoms"
+        profileRow.user_saved = nil
+        profileRow.swipeStateRequestStartedAt = nil
+        coordinator.didSave(shortID: profileRow.id,
+            change: .init(enabled: true, confirmedAt: Date()), username: "alice")
+        let requested = expectation(description: "Final page verifies bookmark removed outside Claw")
+        var pending: PendingWebpageURLProtocol?
+        PendingWebpageURLProtocol.onLoad = { request in
+            switch request.request.url?.path {
+            case "/saved": request.respond(with: self.savedPage(["one"], more: true))
+            case "/saved/page/2": request.respond(with: self.savedPage(["two"]))
+            case "/s/ytdoms":
+                pending = request
+                requested.fulfill()
+            default: request.respond(with: self.savedPage([]))
+            }
+        }
+        try await saved.load()
+        XCTAssertEqual(session.isSaved(profileRow), true)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let content = NavigationStack {
+            ScrollView { SavedStoriesView(saved: saved) }
+        }
+        .environment(SettingsV2())
+        .environmentObject(session)
+        .environmentObject(StoreKitModel.pro)
+        .environmentObject(ObservableURL())
+        .modelContainer(PersistenceControllerV2(inMemory: true).container)
+        window.rootViewController = UIHostingController(rootView: content)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        await fulfillment(of: [requested], timeout: 10)
+        for _ in 0..<50 where saved.isLoadingMore {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if saved.isLoadingMore {
+            try XCTUnwrap(pending).respond(with: savedPage(["ytdoms"]).replacingOccurrences(of: "story saved", with: "story"))
+            for _ in 0..<100 where saved.isLoadingMore {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        XCTAssertEqual(saved.items.map(\.id), ["one", "two"])
+        XCTAssertFalse(saved.hasMorePages)
+        XCTAssertFalse(saved.isLoadingMore)
+        XCTAssertEqual(session.isSaved(profileRow), false,
+            "Finishing the final page must reconcile the external unsave before the footer task ends")
     }
 }
