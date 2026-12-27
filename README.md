@@ -215,9 +215,12 @@ List bookmarks use the website's authenticated save action without opening
 the discussion. When a row shows **Save / Unsave**, Claw checks the current
 action and looks on neighboring pages if the story moved. For Newest, Claw
 checks the submitter's stories so the website's Last Read divider stays put.
-Lobsters shares bookmarks across submissions in a merged discussion. Claw
-checks each visible submission against its own list entry so an old merge
-cannot change the wrong bookmark after a split.
+Lobsters shares a bookmark across submissions in a merged discussion. Claw
+checks a submission's own list entry because a moderator can split the
+discussion later. Saving a known merged story leaves unrelated Newest rows
+alone. When a merge is first discovered, Claw limits background checks so
+they don't delay your next action. If a row still shows **Save / Unsave**,
+tapping it checks the current action before sending it.
 Discussion bookmarks and Hide refresh their webpage first. Votes reuse the
 loaded page after a completed request. Claw checks a matching cached vote on
 a fresh page before confirming it.

@@ -765,7 +765,7 @@ final class WebpageURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
-private final class PendingWebpageURLProtocol: URLProtocol {
+final class PendingWebpageURLProtocol: URLProtocol {
     static var onStart: ((URLRequest) -> Void)?
     static var onLoad: ((PendingWebpageURLProtocol) -> Void)?
 

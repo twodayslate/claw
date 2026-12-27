@@ -428,10 +428,7 @@ final class LobstersSession: ObservableObject {
     func saveFromList(_ story: NewestStory, desiredState: Bool?) async throws {
         try await perform(.storySave(story.short_id), reloadOnFailure: false) {
             guard let bookmarks else { throw SessionError.signedOut }
-            let client = try bookmarkClient()
-            let result = try await client.save(story, desiredState: desiredState)
-            try client.checkSession()
-            bookmarks.confirm(story.short_id, saved: result.saved, merged: result.merged)
+            try await bookmarks.save(story, desiredState: desiredState, using: bookmarkClient())
         }
     }
 

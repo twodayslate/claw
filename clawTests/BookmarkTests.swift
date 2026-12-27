@@ -14,6 +14,14 @@ private func bookmarkRow(_ id: String, _ source: StoryListPage, merged: Bool = f
     return row
 }
 
+private func unrelatedNewestRows() -> [NewestStory] {
+    (1...6).map { index in
+        var row = bookmarkRow("item\(index)", .newest(1))
+        row.submitter_user = "author\(index)"
+        return row
+    }
+}
+
 private func form(_ id: String, saved: Bool = false, merged: Bool = false) -> String {
     let marker = merged ? #"<span class="merge">2</span>"# : ""
     return """
@@ -58,6 +66,7 @@ private final class BookmarkSite {
 extension WebpageFetcherTests {
     @MainActor
     private func withBookmarkSession(
+        pendingRequests: Bool = false,
         _ test: (LobstersSession, LobstersPageLoader) async throws -> Void
     ) async throws {
         let base = APIConfiguration.shared.baseURL
@@ -69,9 +78,13 @@ extension WebpageFetcherTests {
         ]))
         try store.saveCookie(cookie, for: base, username: "alice")
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [WebpageURLProtocol.self]
+        config.protocolClasses = pendingRequests ? [PendingWebpageURLProtocol.self] : [WebpageURLProtocol.self]
         let network = URLSession(configuration: config)
-        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        defer {
+            PendingWebpageURLProtocol.onLoad = nil
+            WebpageURLProtocol.requestHandler = nil
+            network.invalidateAndCancel()
+        }
         let loader = LobstersPageLoader(session: network, credentialStore: store,
             storedCredentialPolicy: .always, throttle: LobstersRequestThrottle(minimumInterval: 0))
         let coordinator = LobstersSessionCoordinator()
@@ -85,6 +98,7 @@ extension WebpageFetcherTests {
             }), coordinator: coordinator)
         let source = LobstersSession(coordinator: coordinator)
         session.setEntitlementAvailable(true)
+        PendingWebpageURLProtocol.onLoad = { $0.respond(with: "") }
         stubRequests { _, url in
             XCTAssertEqual(url.path, "/~alice")
             return ""
@@ -427,6 +441,163 @@ extension WebpageFetcherTests {
             await session.refreshBookmark(for: sub)
             XCTAssertEqual(session.isSaved(sub), false)
             XCTAssertEqual(site.paths.last, "/~test/stories")
+        }
+    }
+
+    @MainActor
+    func testFirstSavedHeadlineRechecksPreviouslyStandaloneNewestRow() async throws {
+        try await withBookmarkSession { session, _ in
+            var unrelated = bookmarkRow("unrelated", .newest(1))
+            unrelated.submitter_user = "other"
+            let sub = bookmarkRow("sub", .newest(1))
+            await session.refreshBookmark(for: unrelated)
+            await session.refreshBookmark(for: sub)
+            var lead = bookmarkRow("lead", .hottest(1), merged: true)
+            lead.user_saved = true
+            let site = BookmarkSite { path, _ in
+                switch path {
+                case "/~other/stories": return form("unrelated")
+                case "/~test/stories": return form("sub", saved: true, merged: true)
+                default: throw URLError(.badURL)
+                }
+            }
+            await session.refreshBookmark(for: lead)
+            XCTAssertNil(session.isSaved(sub))
+            // SwiftUI may resume an unrelated author's row first on tab return.
+            await session.refreshBookmark(for: unrelated)
+            await session.refreshBookmark(for: sub)
+            XCTAssertEqual(session.isSaved(unrelated), false)
+            XCTAssertEqual(session.isSaved(sub), true)
+            XCTAssertEqual(site.paths, ["/~other/stories", "/~test/stories"])
+        }
+    }
+
+    @MainActor
+    func testLaterBookmarkCheckRevalidatesEarlierPageOnce() async throws {
+        try await withBookmarkSession { session, _ in
+            let sub = bookmarkRow("sub", .newest(1), merged: true)
+            let lead = bookmarkRow("lead", .hottest(1), merged: true)
+            await session.refreshBookmark(for: sub)
+            await session.refreshBookmark(for: lead)
+            let site = BookmarkSite { path, saved in
+                switch path {
+                case "/saved": return self.savedPage([])
+                case "": return form("lead", saved: saved, merged: true)
+                case "/~test/stories": return form("sub", saved: saved, merged: true)
+                default: throw URLError(.badURL)
+                }
+            }
+            let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
+            try await saved.load()
+            await session.refreshBookmark(for: lead)
+            XCTAssertEqual(session.isSaved(lead), false)
+            site.saved = true // Another client saves between the two checks.
+            await session.refreshBookmark(for: sub)
+            XCTAssertEqual(session.isSaved(sub), true)
+            XCTAssertNil(session.isSaved(lead))
+            for _ in 0..<3 {
+                await session.refreshBookmark(for: lead)
+                await session.refreshBookmark(for: sub)
+            }
+            XCTAssertEqual(session.isSaved(lead), true)
+            XCTAssertEqual(site.paths, ["/saved", "", "/~test/stories", ""])
+        }
+    }
+
+    @MainActor
+    func testBookmarkWritePreemptsBackgroundCheckAndAllowsRetry() async throws {
+        try await withBookmarkSession(pendingRequests: true) { session, _ in
+            let sub = bookmarkRow("sub", .newest(1), merged: true)
+            let item = bookmarkRow("item", .hottest(1))
+            session.bookmarks?.confirm("lead", saved: true, merged: true)
+            let checking = expectation(description: "Checking a retained row")
+            PendingWebpageURLProtocol.onLoad = { request in
+                switch request.request.url?.path {
+                case "/~test/stories": checking.fulfill() // Leave the check in flight.
+                case "", "/": request.respond(with: bookmarkPage(form("item")))
+                case "/stories/item/save": request.respond(with: #"{"saved":true}"#)
+                default: XCTFail("Unexpected lookup")
+                }
+            }
+            let check = Task { await session.refreshBookmark(for: sub) }
+            await fulfillment(of: [checking], timeout: 5)
+            try await session.saveFromList(item, desiredState: true)
+            await check.value
+            XCTAssertEqual(session.isSaved(item), true)
+            XCTAssertNil(session.isSaved(sub))
+
+            PendingWebpageURLProtocol.onLoad = { request in
+                request.respond(with: bookmarkPage(form("sub", saved: true, merged: true)))
+            }
+            await session.refreshBookmark(for: sub)
+            XCTAssertEqual(session.isSaved(sub), true)
+        }
+    }
+
+    @MainActor
+    func testBookmarkDiscoveryDefersExtraAuthorsUntilUserActs() async throws {
+        try await withBookmarkSession { session, _ in
+            let first = bookmarkRow("first", .newest(1))
+            var other = bookmarkRow("other", .newest(1))
+            other.submitter_user = "another"
+            await session.refreshBookmark(for: first)
+            await session.refreshBookmark(for: other)
+            let site = BookmarkSite { path, _ in
+                switch path {
+                case "/~test/stories": return form("first", saved: true, merged: true)
+                case "/~another/stories": return form("other")
+                default: throw URLError(.badURL)
+                }
+            }
+            var lead = bookmarkRow("lead", .hottest(1), merged: true)
+            lead.user_saved = true
+            await session.refreshBookmark(for: lead)
+            await session.refreshBookmark(for: first)
+            await session.refreshBookmark(for: other)
+            XCTAssertEqual(site.paths, ["/~test/stories"])
+            XCTAssertEqual(session.isSaved(first), true)
+            XCTAssertNil(session.isSaved(other))
+
+            try await session.saveFromList(other, desiredState: nil)
+            XCTAssertEqual(site.paths.suffix(2), ["/~another/stories", "/stories/other/save"])
+            XCTAssertEqual(session.isSaved(other), true)
+        }
+    }
+
+    @MainActor
+    func testMergeDiscoveryStopsAfterTwoUnrelatedAuthors() async throws {
+        try await withBookmarkSession { session, _ in
+            let rows = unrelatedNewestRows()
+            for row in rows { await session.refreshBookmark(for: row) }
+            let site = BookmarkSite { path, _ in
+                switch path {
+                case "/~author1/stories": return form("item1")
+                case "/~author2/stories": return form("item2")
+                default: throw URLError(.badURL)
+                }
+            }
+            var lead = bookmarkRow("lead", .hottest(1), merged: true)
+            lead.user_saved = true
+            await session.refreshBookmark(for: lead)
+            for row in rows { await session.refreshBookmark(for: row) }
+            XCTAssertEqual(site.paths, ["/~author1/stories", "/~author2/stories"])
+            XCTAssertEqual(rows.map { session.isSaved($0) }, [false, false, nil, nil, nil, nil])
+        }
+    }
+
+    @MainActor
+    func testKnownMergedSaveLeavesUnrelatedNewestAuthorsAlone() async throws {
+        try await withBookmarkSession { session, _ in
+            let site = BookmarkSite { _, saved in form("lead", saved: saved, merged: true) }
+            let rows = unrelatedNewestRows()
+            let lead = bookmarkRow("lead", .newest(1), merged: true)
+            for row in rows + [lead] { await session.refreshBookmark(for: row) }
+            try await session.saveFromList(lead, desiredState: true)
+            for row in rows {
+                XCTAssertEqual(session.isSaved(row), false)
+                await session.refreshBookmark(for: row)
+            }
+            XCTAssertEqual(site.paths, ["", "/stories/lead/save"])
         }
     }
 

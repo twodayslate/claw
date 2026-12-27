@@ -40,7 +40,7 @@ struct StorySwipeConfirmations: Equatable {
 private struct BookmarkRefresh: Equatable {
     let id: String
     let started: Date?
-    let revision: Date?
+    let revision: Int?
 }
 
 private struct StoryActions<S: GenericStory, Share: View>: ViewModifier {
