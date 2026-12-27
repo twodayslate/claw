@@ -56,8 +56,18 @@ workflow stops when the next number exceeds `9999`. The number applies to the
 app, widget, and action extension together; the marketing version stays in
 the project.
 
-Uploads wait for processing, attach the commit subject and Actions run link
-as What to Test, and make the build available to the existing **App Store
+What to Test includes the subjects and descriptions of commits since the last
+confirmed upload on `master`, including merged branches. Pushes and manual runs
+count only when the upload step succeeded. A failed or canceled upload leaves
+its commits for the next build. A manual rebuild of the same commit reports
+no new commits. With no prior upload, the first build uses all available history.
+
+The notes include a link to the Actions run when space permits. Above the
+4,000 UTF-16 code unit limit, the workflow lists commit subjects and shortens
+them only if needed. The `testflight-release-notes` artifact contains the full
+messages and the submitted text when artifact storage is available.
+
+The upload waits for processing and makes the build available to the existing **App Store
 Connect Users** internal group. Export compliance comes from the app's existing
 `ITSAppUsesNonExemptEncryption = false` declaration. The upload action leaves
 its optional encryption update unset, avoiding Apple's duplicate-value error.
