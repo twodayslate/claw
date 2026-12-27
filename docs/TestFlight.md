@@ -56,7 +56,11 @@ workflow stops when the next number exceeds `9999`. The number applies to the
 app, widget, and action extension together; the marketing version stays in
 the project.
 
-What to Test includes the subjects and descriptions of commits since the last
+What to Test starts with “Bug fixes and improvements.” followed by a blank
+line and one abbreviated commit ID per line, oldest first. The upload omits
+commit messages and build links.
+
+The list includes all commits since the last
 confirmed upload on `master`, including merged branches. Pushes and manual runs
 count only when the upload step succeeded. The most recent upload completion
 time across all attempts determines the previous build. If an older run ships
@@ -64,15 +68,16 @@ again, the next release includes any changes missing from that build.
 This also applies when the histories diverge. If the most recent upload
 commit cannot be resolved, publishing stops. A failed or canceled upload
 leaves its commits for the next build. Rebuilding the same
-or an earlier revision reports no new commits. With no prior upload, the
+or an earlier revision uses only the opening sentence. With no prior upload, the
 first build uses all available history.
 
-The notes include a link to the Actions run when space permits. Above the
-4,000 UTF-16 code unit limit, the workflow lists commit subjects and shortens
-them only if needed. If shortened subjects cannot fit, it keeps every
-abbreviated commit ID. Only when those IDs also exceed the limit does it
-show the count and link. The `testflight-release-notes` artifact contains the full
-messages and the submitted text when artifact storage is available.
+Git starts with seven characters per ID and extends ambiguous prefixes.
+If the list exceeds TestFlight’s 4,000 UTF-16 code unit limit, the workflow
+asks Git for shorter unique IDs, down to a minimum of four characters.
+If the list still exceeds the limit, only the newest complete IDs appear in
+TestFlight. The Actions summary reports how many fit. When storage is
+available, the `testflight-release-notes` artifact contains the complete ID
+list in `all-commits.txt` and the submitted text in `testflight.txt`.
 
 The upload waits for processing and makes the build available to the existing **App Store
 Connect Users** internal group. Export compliance comes from the app's existing

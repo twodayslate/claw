@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Collect commit messages since the last confirmed TestFlight upload."""
+"""List commit IDs since the last confirmed TestFlight upload."""
 
 from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -13,6 +14,7 @@ import uuid
 
 RELEASE_BRANCH = "master"
 NOTES_LIMIT = 4000
+INTRO = "Bug fixes and improvements."
 PUBLISH_JOB = "Publish to TestFlight"
 UPLOAD_STEP = "Upload app to TestFlight"
 
@@ -115,45 +117,32 @@ def last_published_commit(api, current_run, head):
     return base
 
 
-def commit_notes(base, head):
+def release_notes(base, head):
+    """Return the complete ID list and the bounded What to Test text."""
     revision = f"{base}..{head}" if base else head
-    messages = git("log", "--reverse", "--topo-order", "--format=%B%x00", revision, "--")
-    return "\n\n---\n\n".join(message.strip() for message in messages.split("\0") if message.strip())
+    prefix = INTRO + "\n\n"
+    # All text is ASCII, so each character occupies one UTF-16 code unit.
+    budget = NOTES_LIMIT - len(prefix)
+    for width in range(7, 3, -1):
+        # Let Git extend ambiguous prefixes even when space is tight.
+        ids = git("rev-list", "--reverse", "--topo-order", "--abbrev-commit",
+                  f"--abbrev={width}", revision, "--").splitlines()
+        if not ids:
+            return [], INTRO
+        if not all(re.fullmatch(r"[0-9a-f]{4,64}", value) for value in ids):
+            raise RuntimeError("Unexpected commit ID in TestFlight history.")
+        listing = "\n".join(ids)
+        if len(listing) <= budget:
+            return ids, prefix + listing
 
-
-def units(text):
-    # The upload action counts UTF-16 code units.
-    return len(text.encode("utf-16-le")) // 2
-
-
-def testflight_notes(full_notes, run_url, revision):
-    linked = full_notes + "\n\nBuild: " + run_url
-    if units(linked) <= NOTES_LIMIT:
-        return linked
-    if units(full_notes) <= NOTES_LIMIT:
-        return full_notes
-
-    # Retain later commits even if an early commit has a very long body.
-    suffix = "\n\n[Shortened for TestFlight. See the testflight-release-notes artifact.]\n" + run_url
-    budget = NOTES_LIMIT - units(suffix)
-    subjects = git("log", "--reverse", "--topo-order", "--abbrev=7", "--format=%h %s", revision, "--").strip()
-    if units(subjects) > budget:
-        lines = subjects.split("\n")
-        hashes = [line.partition(" ")[0] for line in lines]
-        per_line = (budget + 1) // len(lines) - 1
-        # Git may extend an abbreviation to distinguish colliding prefixes.
-        # Never shorten the ID itself when making space for an ellipsis.
-        if per_line >= max(12, max(map(len, hashes)) + 4):
-            subjects = "\n".join(
-                line if units(line) <= per_line else
-                line.encode("utf-16-le")[:2 * (per_line - 1)].decode("utf-16-le", errors="ignore") + "…"
-                for line in lines
-            )
-        else:
-            subjects = "\n".join(hashes)
-            if units(subjects) > budget:
-                subjects = f"{len(lines)} commits. The complete list is in the Actions run."
-    return subjects + suffix
+    # An exceptional backlog can exceed the limit even at Git's minimum
+    # width. Keep the newest complete IDs and save the entire list in CI.
+    remaining = len(listing)
+    first = 0
+    while remaining > budget:
+        remaining -= len(ids[first]) + 1
+        first += 1
+    return ids, prefix + "\n".join(ids[first:])
 
 
 def write_output(path, notes):
@@ -176,25 +165,22 @@ def main():
         raise RuntimeError("TestFlight release notes require checkout with fetch-depth: 0.")
 
     base = last_published_commit(api, current_run, head)
-    full_notes = commit_notes(base, head)
-    if base and not full_notes and not git("rev-list", "-1", f"{base}..{head}", "--").strip():
-        # Rebuilding the same or an older revision introduces no commits.
-        full_notes = "No new commits since the previous TestFlight upload."
-    elif not full_notes:
-        raise RuntimeError("No commit messages found for the TestFlight release.")
-    run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{run_id}"
-    notes = testflight_notes(full_notes, run_url, f"{base}..{head}" if base else head)
+    ids, notes = release_notes(base, head)
+    if not ids and not base:
+        raise RuntimeError("No commits found for the TestFlight release.")
     directory = Path("results/testflight-release-notes")
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "all-commits.txt").write_text(full_notes + "\n", encoding="utf-8")
+    (directory / "all-commits.txt").write_text("".join(f"{value}\n" for value in ids), encoding="utf-8")
     (directory / "testflight.txt").write_text(notes + "\n", encoding="utf-8")
     write_output(os.environ["GITHUB_OUTPUT"], notes)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write("### TestFlight release notes\n\n")
         summary.write(f"Commit range: `{base or '(all available history)'}` → `{head}`.\n\n")
-        summary.write("Full commit subjects and bodies are in the `testflight-release-notes` artifact when available.\n")
-        if not notes.startswith(full_notes):
-            summary.write("The TestFlight description was shortened to fit its 4,000-character limit.\n")
+        shown = len(notes.splitlines()[2:])
+        summary.write(f"What to Test lists {shown} of {len(ids)} commit IDs.\n")
+        if shown < len(ids):
+            summary.write("Only the newest complete IDs fit. The full list is in "
+                          "`testflight-release-notes/all-commits.txt` when artifact storage is available.\n")
     print(f"Prepared TestFlight release notes from {base or 'the start of history'} to {head}.")
 
 

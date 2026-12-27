@@ -69,6 +69,17 @@ class HistoryTests(unittest.TestCase):
         self.git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", message)
         return self.git("rev-parse", "HEAD").strip()
 
+    def short(self, sha):
+        return self.git("rev-parse", "--short=7", sha).strip()
+
+    def assert_output(self, expected):
+        first, value = (self.root / "output").read_text().split("\n", 1)
+        self.assertTrue(first.startswith("notes<<"))
+        delimiter = first.removeprefix("notes<<")
+        self.assertEqual(value, f"{expected}\n{delimiter}\n")
+        directory = self.root / "results/testflight-release-notes"
+        self.assertEqual((directory / "testflight.txt").read_text(), expected + "\n")
+
     def test_skipped_canceled_and_failed_uploads_do_not_advance_baseline(self):
         runs = [run(number, self.head) for number in range(11, 1, -1)]
         runs[0]["event"] = "pull_request"
@@ -109,15 +120,11 @@ class HistoryTests(unittest.TestCase):
                       {9: [publish_job("failure", "failure")], 8: [publish_job()]})
         with patch.dict(os.environ, {
             "GITHUB_REPOSITORY": "owner/repo", "GITHUB_RUN_ID": "10", "GITHUB_TOKEN": "test",
-            "GITHUB_API_URL": "https://api.github.com", "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_API_URL": "https://api.github.com",
             "GITHUB_OUTPUT": str(self.root / "output"), "GITHUB_STEP_SUMMARY": str(self.root / "summary"),
         }), patch.object(notes, "GitHubAPI", return_value=api):
             notes.main()
-        full = (self.root / "results/testflight-release-notes/all-commits.txt").read_text()
-        self.assertIn("Canceled build", full)
-        self.assertNotIn("Previously published", full)
-        self.assertIn("Include this description, too.", full)
-        self.assertIn("https://github.com/owner/repo/actions/runs/10", (self.root / "output").read_text())
+        self.assert_output("Bug fixes and improvements.\n\n" + self.short(self.head))
 
     def test_runs_jobs_and_previous_attempts_are_paginated(self):
         # 100 non-publishing runs and 100 jobs from an unsuccessful retry must
@@ -144,9 +151,8 @@ class HistoryTests(unittest.TestCase):
         api = FakeAPI([newer, older], jobs)
         base = notes.last_published_commit(api, run(10, current), current)
         self.assertEqual(base, self.base)
-        full = notes.commit_notes(base, current)
-        self.assertIn("Canceled build", full)
-        self.assertIn("Final change", full)
+        ids, _ = notes.release_notes(base, current)
+        self.assertEqual(ids, [self.short(self.head), self.short(current)])
 
     def test_latest_divergent_upload_excludes_only_its_reachable_history(self):
         self.git("checkout", "-qb", "hotfix", self.base)
@@ -158,11 +164,8 @@ class HistoryTests(unittest.TestCase):
         })
         base = notes.last_published_commit(api, run(10, current), current)
         self.assertEqual(base, hotfix)
-        full = notes.commit_notes(base, current)
-        self.assertIn("Canceled build", full)
-        self.assertIn("Final change", full)
-        self.assertNotIn("Previously published", full)
-        self.assertNotIn("Released hotfix", full)
+        ids, _ = notes.release_notes(base, current)
+        self.assertEqual(ids, [self.short(self.head), self.short(current)])
 
     def test_missing_latest_upload_stops_instead_of_falling_back(self):
         api = FakeAPI([run(9, "0" * 40), run(8, self.base)], {
@@ -184,11 +187,11 @@ class HistoryTests(unittest.TestCase):
         api.jobs[10] = [publish_job(attempt=2), publish_job("failure", "failure", attempt=1)]
         self.assertEqual(notes.last_published_commit(api, current, self.head), self.base)
 
-    def test_republishing_older_revision_does_not_repeat_already_shipped_messages(self):
+    def test_republishing_older_revision_does_not_repeat_already_shipped_ids(self):
         api = FakeAPI([run(11, self.head)], {11: [publish_job()]})
         base = notes.last_published_commit(api, run(9, self.base, run_attempt=2), self.base)
         self.assertEqual(base, self.head)
-        self.assertEqual(notes.commit_notes(base, self.base), "")
+        self.assertEqual(notes.release_notes(base, self.base), ([], "Bug fixes and improvements."))
 
     def test_retry_on_later_page_wins_and_stale_runs_need_no_job_lookups(self):
         runs = [run(150, self.head)] + [run(n, self.head) for n in range(149, 50, -1)]
@@ -215,28 +218,24 @@ class HistoryTests(unittest.TestCase):
         api = FakeAPI([run(9, self.base)], {9: [unrelated, {"name": "Publish to TestFlight"}]})
         self.assertIsNone(notes.last_published_commit(api, self.current, self.head))
 
-    def test_range_includes_bodies_and_merged_branch_commits_but_excludes_published_history(self):
+    def test_merge_includes_each_unshipped_parent_before_the_merge(self):
         self.git("checkout", "-qb", "feature", self.base)
-        feature_message = "Feature subject\n\nFull feature body.\n\n- Preserve résumé 🧪\n- Literal $(echo example) and `text`"
-        self.commit(feature_message)
+        feature = self.commit("Feature subject\n\nPrivate description")
         self.git("checkout", "-q", "main")
-        self.git("-c", "commit.gpgsign=false", "merge", "--no-ff", "feature", "-m", "Merge feature\n\nMerge description")
-        full = notes.commit_notes(self.base, "HEAD")
-        self.assertNotIn("Previously published", full)
-        self.assertIn("Canceled build\n\nInclude this description, too.", full)
-        self.assertIn(feature_message, full)
-        self.assertIn("Merge feature\n\nMerge description", full)
-        self.assertLess(full.index("Feature subject"), full.index("Merge feature"))
-        self.assertLess(full.index("Canceled build"), full.index("Merge feature"))
-        self.assertEqual(full.count("Feature subject"), 1)
+        self.git("-c", "commit.gpgsign=false", "merge", "--no-ff", "feature", "-m", "Merge feature")
+        ids, text = notes.release_notes(self.base, "HEAD")
+        self.assertCountEqual(ids[:-1], [self.short(self.head), self.short(feature)])
+        self.assertEqual(ids[-1], self.short("HEAD"))
+        self.assertEqual(text, "Bug fixes and improvements.\n\n" + "\n".join(ids))
 
-    def test_no_published_run_includes_all_history(self):
+    def test_no_published_run_includes_all_history_even_empty_messages(self):
+        self.git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "--allow-empty-message", "-qm", "")
         api = FakeAPI([run(9, self.head)], {9: [publish_job("skipped", "skipped")]})
         base = notes.last_published_commit(api, self.current, self.head)
         self.assertIsNone(base)
-        full = notes.commit_notes(base, self.head)
-        self.assertIn("Previously published\n\nAlready shipped description.", full)
-        self.assertIn("Canceled build\n\nInclude this description, too.", full)
+        ids, text = notes.release_notes(base, "HEAD")
+        self.assertEqual(ids, [self.short(self.base), self.short(self.head), self.short("HEAD")])
+        self.assertEqual(text, "Bug fixes and improvements.\n\n" + "\n".join(ids))
 
     def test_api_failure_is_not_treated_as_missing_history(self):
         api = FakeAPI([], {})
@@ -244,31 +243,23 @@ class HistoryTests(unittest.TestCase):
             with self.assertRaises(HTTPError):
                 notes.last_published_commit(api, self.current, self.head)
 
-    def test_main_preserves_complete_artifact_and_writes_bounded_action_output(self):
-        self.head = self.commit("Long description\n\n" + "Detailed change 🧪\n" * 500)
-        api = FakeAPI([run(10, self.head), run(9, self.base)], {9: [publish_job()]})
+    def test_main_exports_only_the_intro_and_ids_without_commit_text_or_links(self):
+        current = self.commit("Private subject\n\n" + "Detailed change 🧪\n" * 500)
+        api = FakeAPI([run(10, current), run(9, self.base)], {9: [publish_job()]})
         environment = {
             "GITHUB_REPOSITORY": "owner/repo", "GITHUB_RUN_ID": "10", "GITHUB_TOKEN": "test",
-            "GITHUB_API_URL": "https://api.github.com", "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_API_URL": "https://api.github.com",
             "GITHUB_OUTPUT": str(self.root / "output"), "GITHUB_STEP_SUMMARY": str(self.root / "summary"),
         }
         with patch.dict(os.environ, environment), patch.object(notes, "GitHubAPI", return_value=api):
             notes.main()
-        directory = self.root / "results/testflight-release-notes"
-        full = (directory / "all-commits.txt").read_text()
-        shortened = (directory / "testflight.txt").read_text().rstrip("\n")
-        self.assertEqual(full, notes.commit_notes(self.base, self.head) + "\n")
-        self.assertGreater(len(full), notes.NOTES_LIMIT)
-        self.assertLessEqual(len(shortened.encode("utf-16-le")) // 2, notes.NOTES_LIMIT)
-        self.assertIn("testflight-release-notes artifact", shortened)
-        self.assertIn("Canceled build", shortened)
-        self.assertIn("Long description", shortened)
-        self.assertIn("https://github.com/owner/repo/actions/runs/10", shortened)
-        output = (self.root / "output").read_text()
-        first, value = output.split("\n", 1)
-        delimiter = first.removeprefix("notes<<")
-        self.assertEqual(value, f"{shortened}\n{delimiter}\n")
-        self.assertIn(self.base, (self.root / "summary").read_text())
+        ids = [self.short(self.head), self.short(current)]
+        self.assert_output("Bug fixes and improvements.\n\n" + "\n".join(ids))
+        complete = self.root / "results/testflight-release-notes/all-commits.txt"
+        self.assertEqual(complete.read_text().splitlines(), ids)
+        summary = (self.root / "summary").read_text()
+        self.assertIn(self.base, summary)
+        self.assertIn("2 of 2 commit IDs", summary)
 
     def test_main_rejects_wrong_checkout_and_shallow_history(self):
         api = FakeAPI([self.current], {})
@@ -284,47 +275,44 @@ class HistoryTests(unittest.TestCase):
         api = FakeAPI([self.current, run(9, self.head)], {9: [publish_job()]})
         with patch.dict(os.environ, {
             "GITHUB_REPOSITORY": "owner/repo", "GITHUB_RUN_ID": "10", "GITHUB_TOKEN": "test",
-            "GITHUB_API_URL": "https://api.github.com", "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_API_URL": "https://api.github.com",
             "GITHUB_OUTPUT": str(self.root / "output"), "GITHUB_STEP_SUMMARY": str(self.root / "summary"),
         }), patch.object(notes, "GitHubAPI", return_value=api):
             notes.main()
-        self.assertIn("No new commits", (self.root / "output").read_text())
-        self.assertNotIn("Canceled build", (self.root / "output").read_text())
+        self.assert_output("Bug fixes and improvements.")
 
 
 class FormattingTests(unittest.TestCase):
-    def test_short_and_exact_limit_notes_preserve_messages(self):
-        url = "https://github.com/run"
-        for full in ("Subject\n\nBody with multiple\nlines.", "a" * 4000, "🧪" * 2000):
-            result = notes.testflight_notes(full, url, "HEAD")
-            self.assertTrue(result.startswith(full))
-            self.assertLessEqual(notes.units(result), 4000)
+    def test_exact_limit_preserves_longer_unique_ids(self):
+        ids = [f"{i:07x}" for i in range(495)] + ["123456789ab"]
+        expected = "Bug fixes and improvements.\n\n" + "\n".join(ids)
+        self.assertEqual(len(expected), 4000)
+        with patch.object(notes, "git", return_value="\n".join(ids)) as git:
+            self.assertEqual(notes.release_notes(None, "HEAD"), (ids, expected))
+        self.assertEqual(git.call_count, 1)
 
-    def test_over_limit_notes_keep_later_commits_and_valid_unicode(self):
-        full = "🧪" * 4001
-        with patch.object(notes, "git", return_value="abc1234 " + full + "\nabc4567 Final commit"):
-            result = notes.testflight_notes(full, "https://github.com/run", "HEAD")
-        self.assertLessEqual(len(result.encode("utf-16-le")) // 2, 4000)
-        self.assertNotIn("\ufffd", result)
-        self.assertIn("abc4567 Final commit", result)
-        self.assertTrue(result.endswith("https://github.com/run"))
+    def test_retries_with_shorter_git_abbreviations_to_keep_every_id(self):
+        long_ids = [f"{i:07x}" for i in range(500)]
+        shorter = [f"{i:06x}" for i in range(500)]
+        shorter[-1] = "abc12345678"
+        with patch.object(notes, "git", side_effect=["\n".join(long_ids), "\n".join(shorter)]) as git:
+            ids, text = notes.release_notes(None, "HEAD")
+        self.assertIn("--abbrev=6", git.call_args.args)
+        self.assertEqual(ids, shorter)
+        self.assertEqual(text, "Bug fixes and improvements.\n\n" + "\n".join(shorter))
 
-    def test_hashes_before_count_when_subjects_cannot_fit(self):
-        url = "https://github.com/owner/app/actions/runs/123"
-        for count, width in ((300, 8), (250, 16), (500, 7)):
-            with self.subTest(count=count):
-                hashes = [f"{i:07x}" for i in range(count)]
-                hashes[-1] = "f" * width  # A longer unique abbreviation.
-                subjects = "\n".join(f"{short} Long release subject 🧪" for short in hashes)
-                with patch.object(notes, "git", return_value=subjects):
-                    result = notes.testflight_notes("x" * 4001, url, "HEAD")
-                body = result.split("\n\n", 1)[0]
-                if count == 500:
-                    self.assertTrue(body.startswith("500 commits."))
-                else:
-                    self.assertEqual(body.splitlines(), hashes)
-                self.assertTrue(result.endswith(url))
-                self.assertLessEqual(notes.units(result), notes.NOTES_LIMIT)
+    def test_large_backlog_keeps_complete_list_and_only_whole_ids_in_notes(self):
+        backlog = [f"{i:04x}" for i in range(1000)]
+        with patch.object(notes, "git", return_value="\n".join(backlog)):
+            ids, text = notes.release_notes(None, "HEAD")
+        self.assertEqual(ids, backlog)
+        self.assertLessEqual(len(text), 4000)
+        self.assertEqual(text, "Bug fixes and improvements.\n\n" + "\n".join(backlog[-794:]))
+
+    def test_rejects_unexpected_text_in_git_output(self):
+        with patch.object(notes, "git", return_value="abcdef0 private subject\n"):
+            with self.assertRaisesRegex(RuntimeError, "Unexpected commit ID"):
+                notes.release_notes(None, "HEAD")
 
     def test_multiline_output_delimiter_cannot_collide_with_commit_body(self):
         with tempfile.TemporaryDirectory() as directory:
