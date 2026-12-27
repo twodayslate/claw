@@ -2954,6 +2954,166 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testExplicitBookmarkSurvivesRenamedSubmitter() async throws {
+        try await withBookmarkSession { session, _ in
+            var row = NewestStory.placeholder
+            row.short_id = "item"
+            row.listPage = .newest(1)
+            row.isMerged = false
+            row.submitter_user = "oldname"
+            var paths: [String] = []
+            var status = 404
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                let path = url.path == "/" ? "" : url.path
+                paths.append(path)
+                let body: String
+                switch path {
+                case "/~oldname/stories":
+                    return (HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, Data())
+                case "":
+                    body = #"<meta name="csrf-token" content="fresh"><body data-username="alice"></body>"#
+                case "/stories/item/save", "/stories/item/unsave":
+                    XCTAssertEqual(request.httpMethod, "POST")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "X-CSRF-Token"), "fresh")
+                    body = #"{"saved":\#(path.hasSuffix("/save"))}"#
+                default:
+                    XCTFail("Unexpected bookmark request \(path)")
+                    throw URLError(.badURL)
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+
+            for desired in [true, false] {
+                paths.removeAll()
+                try await session.saveFromList(row, desiredState: desired)
+                XCTAssertEqual(session.isSaved(row), desired)
+                XCTAssertEqual(paths, ["/~oldname/stories", "", "/stories/item/\(desired ? "save" : "unsave")"])
+            }
+            for desired: Bool? in [nil, true] {
+                paths.removeAll()
+                status = desired == nil ? 404 : 403
+                do {
+                    try await session.saveFromList(row, desiredState: desired)
+                    XCTFail("Do not guess the action or bypass a forbidden response")
+                } catch LobstersPageLoaderError.unsuccessfulStatusCode(let code) {
+                    XCTAssertEqual(code, status)
+                }
+                XCTAssertEqual(paths, ["/~oldname/stories"])
+            }
+        }
+    }
+
+    @MainActor
+    func testRetainedHeadlineFollowsMergeToNeighboringPage() async throws {
+        try await withBookmarkSession { session, _ in
+            var headline = NewestStory.placeholder
+            headline.short_id = "lead"
+            headline.listPage = .hottest(1)
+            headline.isMerged = false
+            headline.user_saved = false
+            headline.swipeStateRequestStartedAt = Date()
+            var other = headline
+            other.short_id = "other"
+            var sub = headline
+            sub.short_id = "sub"
+            sub.listPage = .newest(1)
+            sub.isMerged = true
+            var paths: [String] = []
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                let path = url.path == "/" ? "" : url.path
+                paths.append(path)
+                let body: String
+                switch path {
+                case "":
+                    body = """
+                    <meta name="csrf-token" content="token"><body data-username="alice">
+                    <li id="story_other"><form class="saver" action="/stories/other/save"></form></li></body>
+                    """
+                case "/stories/sub/save": body = #"{"saved":true}"#
+                case "/page/2":
+                    body = """
+                    <meta name="csrf-token" content="token"><body data-username="alice">
+                    <li id="story_lead"><span class="merge">2</span>
+                    <form class="saver" action="/stories/lead/unsave"></form></li></body>
+                    """
+                default:
+                    XCTFail("Unexpected lookup \(path)")
+                    throw URLError(.badURL)
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+
+            try await session.saveFromList(sub, desiredState: true)
+            // A different visible row has already checked the original page.
+            await session.refreshMergedBookmarks(for: other)
+            XCTAssertEqual(paths, ["", "/stories/sub/save", ""])
+            await session.refreshMergedBookmarks(for: headline)
+            await session.refreshMergedBookmarks(for: headline)
+            XCTAssertEqual(session.isSaved(headline), true)
+            XCTAssertEqual(session.isSaved(other), false)
+            XCTAssertEqual(paths, ["", "/stories/sub/save", "", "/page/2"])
+        }
+    }
+
+    @MainActor
+    func testOpenDiscussionDiscoversMergeAfterLoading() async throws {
+        try await withBookmarkSession { session, _ in
+            let html = """
+            <li class="story" data-shortid="sub">
+              <span class="link"><a class="u-url" href="/s/sub">Submission</a></span>
+              <div class="byline"><a href="/~author">author</a></div>
+              <form class="saver" action="/stories/sub/save"></form>
+            </li>
+            """
+            var detail = try StoryHTMLParser.parse(html, pageURL: APIConfiguration.shared.storyURL(shortId: "sub"))
+            detail.swipeStateRequestStartedAt = Date()
+            XCTAssertNil(detail.mergedSubmissionIDs)
+            var headline = NewestStory.placeholder
+            headline.short_id = "lead"
+            headline.isMerged = true
+            headline.listPage = .hottest(1)
+            var paths: [String] = []
+            var saved = false
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                let path = url.path == "/" ? "" : url.path
+                paths.append(path)
+                let body: String
+                switch path {
+                case "":
+                    body = #"<meta name="csrf-token" content="token"><body data-username="alice"></body>"#
+                case "/stories/lead/save", "/stories/lead/unsave":
+                    saved = path.hasSuffix("/save")
+                    body = #"{"saved":\#(saved)}"#
+                case "/~author/stories":
+                    body = """
+                    <meta name="csrf-token" content="token"><body data-username="alice">
+                    <li id="story_sub"><span class="merge">merged</span>
+                    <form class="saver" action="/stories/sub/\(saved ? "unsave" : "save")"></form></li></body>
+                    """
+                default:
+                    XCTFail("Updating the header must not open a discussion or Newest: \(path)")
+                    throw URLError(.badURL)
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+
+            await session.refreshMergedBookmarks(for: detail)
+            XCTAssertTrue(paths.isEmpty)
+            for desired in [true, false] {
+                paths.removeAll()
+                try await session.saveFromList(headline, desiredState: desired)
+                await session.refreshMergedBookmarks(for: detail)
+                await session.refreshMergedBookmarks(for: detail)
+                XCTAssertEqual(session.isSaved(detail), desired)
+                XCTAssertEqual(paths, ["", "/stories/lead/\(desired ? "save" : "unsave")", "/~author/stories"])
+            }
+        }
+    }
+
+    @MainActor
     func testRetainedHeadlineDiscoversMergeAfterFeedLoaded() async throws {
         try await withBookmarkSession { session, _ in
             var headline = NewestStory.placeholder

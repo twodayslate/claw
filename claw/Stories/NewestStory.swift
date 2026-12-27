@@ -17,6 +17,22 @@ enum StoryListPage: Codable, Hashable, Sendable {
     case hidden(Int)
     case submitted(String, Int)
 
+    /// A retained row may have crossed either page boundary since the list loaded.
+    var nearby: [Self] {
+        func pages(_ number: Int, _ make: (Int) -> Self) -> [Self] {
+            var result = [self, make(number + 1)]
+            if number > 1 { result.append(make(number - 1)) }
+            return result
+        }
+        switch self {
+        case .hottest(let number): return pages(number, Self.hottest)
+        case .tag(let tags, let number): return pages(number) { .tag(tags, $0) }
+        case .saved(let number): return pages(number, Self.saved)
+        case .submitted(let author, let number): return pages(number) { .submitted(author, $0) }
+        case .newest, .hidden: return []
+        }
+    }
+
     var url: URL {
         let api = APIConfiguration.shared
         switch self {
@@ -54,11 +70,6 @@ struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
     var swipeStateRequestStartedAt: Date? = nil
     var listPage: StoryListPage? = nil
     var isMerged: Bool? = nil
-
-    var submitterPage: StoryListPage? {
-        guard !submitter_user.isEmpty, !submitter_user.contains("/") else { return nil }
-        return .submitted(submitter_user, 1)
-    }
 
     var swipeState: StorySwipeState {
         StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden,

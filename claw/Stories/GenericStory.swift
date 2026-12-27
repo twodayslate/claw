@@ -56,6 +56,11 @@ extension GenericStory {
         storyTimestampFormatter.date(from: created_at)
     }
 
+    var submitterPage: StoryListPage? {
+        guard !submitter_user.isEmpty, !submitter_user.contains("/") else { return nil }
+        return .submitted(submitter_user, 1)
+    }
+
     var time_ago: String {
         if let date = submittedAt {
             let minutes = abs(date.timeIntervalSinceNow/60)

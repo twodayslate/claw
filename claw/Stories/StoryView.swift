@@ -123,6 +123,10 @@ struct StoryView: View {
                                 voteAction: { toggleStoryVote(currentState: story.user_upvoted) }) {
                                     StoryShareMenu(story: story)
                                 }
+                            .task(id: lobstersSession.mergedBookmarksChangedAt) {
+                                guard !isLinkPreview else { return }
+                                await lobstersSession.refreshMergedBookmarks(for: story)
+                            }
                             .id(0)
                             .environmentObject(urlToOpen)
                             .environmentObject(observableSheet)
