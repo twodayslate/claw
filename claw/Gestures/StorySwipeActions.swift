@@ -191,7 +191,8 @@ private struct StoryActions<S: GenericStory, Share: View>: ViewModifier {
             guard account == session.username else { return }
             do {
                 if interaction == .save, !isHeader {
-                    try await session.saveFromList(story, desiredState: desiredState)
+                    guard let row = story as? NewestStory else { throw LobstersSession.SessionError.storyPageUnavailable }
+                    try await session.saveFromList(row, desiredState: desiredState)
                     return
                 }
                 let confirmation = try await session.performStoryInteraction(interaction, desiredState: desiredState,

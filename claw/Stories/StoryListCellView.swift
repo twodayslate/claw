@@ -66,6 +66,9 @@ struct StoryListCellView: View {
         .accessibilityIdentifier("story-row-\(story.short_id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .storyActions(story) { shareMenu }
+        .task(id: session.lastMergedSave) {
+            await session.refreshMergedBookmarks(for: story)
+        }
         .onTapGesture(count: 1, perform: {
             if let profileSheetNavigation {
                 profileSheetNavigation.open(.story(story))

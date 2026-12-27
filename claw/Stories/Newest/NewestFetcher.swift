@@ -49,11 +49,10 @@ class NewestFetcher: GenericArrayFetcher<NewestStory> {
             return
         }
         
-        replaceStoryPage(decodedLists.recordingRequestStarted(at: requestStartedAt))
+        replaceStoryPage(decodedLists.recordingRequestStarted(at: requestStartedAt, page: .newest(1)))
     }
     
     override func more(_ story: NewestStory? = nil) async throws {
-        try await loadNextStoryPage(after: story, using: pageLoader,
-                                    urlForPage: APIConfiguration.shared.newestWebpageURL(page:))
+        try await loadNextStoryPage(after: story, using: pageLoader, source: StoryListPage.newest)
     }
 }

@@ -35,17 +35,6 @@ final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
         liveFetchers.contains { $0.value?.items.contains { $0.short_id == shortID } == true }
     }
 
-    // Profile JSON omits account state. Look up the matching HTML page for
-    // a neutral Save / Unsave action, including on later pages.
-    static func submissionPage(shortID: String) -> Int? {
-        for fetcher in liveFetchers.compactMap(\.value) {
-            if let index = fetcher.items.firstIndex(where: { $0.short_id == shortID }) {
-                return index / storiesPerPage + 1
-            }
-        }
-        return nil
-    }
-
     func clearConfirmedInteractions() {
         items = items.map { item in
             var story = item
@@ -130,7 +119,9 @@ final class UserStoryFetcher: GenericArrayFetcher<NewestStory> {
             page: page
         )
         let data = try await pageLoader.data(from: url)
-        return try JSONDecoder().decode([NewestStory].self, from: data)
+        var stories = try JSONDecoder().decode([NewestStory].self, from: data)
+        for index in stories.indices { stories[index].listPage = .submitted(username, page) }
+        return stories
     }
 }
 

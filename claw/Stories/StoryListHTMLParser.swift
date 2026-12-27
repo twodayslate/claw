@@ -24,23 +24,41 @@ struct ParsedStoryList: Sendable {
     let stories: [NewestStory]
     let skippedStoryCount: Int
 
-    func recordingRequestStarted(at date: Date) -> Self {
+    func recordingRequestStarted(at date: Date, page: StoryListPage) -> Self {
         var stories = stories
-        for index in stories.indices { stories[index].swipeStateRequestStartedAt = date }
+        for index in stories.indices {
+            stories[index].swipeStateRequestStartedAt = date
+            stories[index].listPage = page
+        }
         return Self(stories: stories, skippedStoryCount: skippedStoryCount)
     }
 }
 
 struct StoryListHTMLParser {
-    static func bookmarkForm(_ html: String, username: String, shortID: String) async throws
-        -> (token: String, action: String?) {
+    struct Bookmarks: Sendable {
+        let token: String
+        var saved: [String: Bool] = [:]
+        var merged: Set<String> = []
+    }
+
+    static func bookmarks(_ html: String, username: String) async throws -> Bookmarks {
         try await Task.detached(priority: .userInitiated) {
             let document = try SwiftSoup.parse(html)
             guard try document.body()?.attr("data-username") == username,
                   let token = try document.select("meta[name=csrf-token]").first()?.attr("content"),
                   !token.isEmpty else { throw LobstersPageLoaderError.invalidResponse }
-            let form = try document.getElementById("story_\(shortID)")?.select("form.saver").first()
-            return (token, try form?.attr("action"))
+            var result = Bookmarks(token: token)
+            for row in try document.select("li[id^=story_]").array() {
+                let id = String(row.id().dropFirst("story_".count))
+                if try !row.select("span.merge").isEmpty() { result.merged.insert(id) }
+                guard let action = try row.select("form.saver").first()?.attr("action") else { continue }
+                switch action {
+                case "/stories/\(id)/save": result.saved[id] = false
+                case "/stories/\(id)/unsave": result.saved[id] = true
+                default: continue
+                }
+            }
+            return result
         }.value
     }
 
@@ -151,7 +169,8 @@ struct StoryListHTMLParser {
             tags: fields.tags,
             user_upvoted: fields.userUpvoted,
             user_saved: element.hasClass("saved"),
-            user_hidden: element.hasClass("hidden")
+            user_hidden: element.hasClass("hidden"),
+            isMerged: try !element.select("span.merge").isEmpty()
         )
     }
 }

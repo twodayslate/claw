@@ -79,6 +79,7 @@ final class LobstersSession: ObservableObject {
             savedStories?.invalidateContent()
             savedStories = account.map { SavedStoriesFetcher(username: $0, pageLoader: pageLoader) }
             lastCompleteSavedRequest = .distantPast
+            lastMergedSave = nil
             savedStates.removeAll()
             savedStories?.didLoadPage = { [weak self] list, page, started in
                 self?.reconcileSavedPage(list, page: page, started: started)
@@ -90,8 +91,13 @@ final class LobstersSession: ObservableObject {
     private struct SavedState {
         var isSaved: Bool?
         let confirmedAt: Date
+        var isMerged = false
     }
     @Published private var savedStates: [String: SavedState] = [:]
+    @Published private(set) var lastMergedSave: Date? {
+        didSet { checkedMergedPages.removeAll() }
+    }
+    private var checkedMergedPages: Set<StoryListPage> = []
     @Published private(set) var avatarURL: URL?
     @Published private(set) var avatarImage: UIImage?
     @Published private(set) var activeAction: Action?
@@ -417,6 +423,7 @@ final class LobstersSession: ObservableObject {
         guard let savedStories else { return nil }
         let state = story.swipeState
         let bookmark = savedStates[story.short_id]
+        if let row = story as? NewestStory, needsMergedBookmarkCheck(row) { return nil }
         if let bookmark,
            state.saved == nil || (state.requestStartedAt ?? .distantPast) <= bookmark.confirmedAt {
             return bookmark.isSaved
@@ -431,8 +438,10 @@ final class LobstersSession: ObservableObject {
         return state.saved
     }
 
-    fileprivate func confirmSave(shortID: String, change: StoryInteractionConfirmation) {
-        savedStates[shortID] = .init(isSaved: change.enabled, confirmedAt: change.confirmedAt)
+    fileprivate func confirmSave(shortID: String, change: StoryInteractionConfirmation, merged: Bool) {
+        let merged = merged || savedStates[shortID]?.isMerged == true
+        savedStates[shortID] = .init(isSaved: change.enabled, confirmedAt: change.confirmedAt, isMerged: merged)
+        if merged { lastMergedSave = change.confirmedAt }
         savedStories?.confirm(shortID: shortID, saved: change.enabled)
     }
 
@@ -442,7 +451,7 @@ final class LobstersSession: ObservableObject {
         // rows without triggering another reload or treating a partial list as complete.
         var states = savedStates
         for story in page where (states[story.id]?.confirmedAt ?? .distantPast) <= started {
-            states[story.id] = .init(isSaved: true, confirmedAt: started)
+            states[story.id] = .init(isSaved: true, confirmedAt: started, isMerged: story.isMerged == true)
         }
         if !list.hasMorePages, list.skippedStoryCount == 0 {
             // Tag filters can hide a bookmark. Fetching its discussion to check
@@ -463,9 +472,58 @@ final class LobstersSession: ObservableObject {
 
     private struct BookmarkResponse: Decodable { let saved: Bool }
 
+    private func loadBookmarks(on page: StoryListPage, username: String, cookie: StoredLobstersCookie) async throws
+        -> StoryListHTMLParser.Bookmarks {
+        let url = page.url
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue(cookie.requestHeaderValue, forHTTPHeaderField: "Cookie")
+        let list = try await pageLoader.load(request, followRedirects: false)
+        let result = try await StoryListHTMLParser.bookmarks(list.html, username: username)
+        guard APIConfiguration.shared.isLobstersURL(url) else { throw SessionError.signedOut }
+        return result
+    }
+
+    // Lobsters bookmarks a whole topic but doesn't expose the shared topic ID
+    // in its lists. A different merged submission may now have stale state.
+    private func needsMergedBookmarkCheck(_ row: NewestStory) -> Bool {
+        guard let lastMergedSave else { return false }
+        let bookmark = savedStates[row.id]
+        return (row.isMerged == true || bookmark?.isMerged == true)
+            && (bookmark?.confirmedAt ?? .distantPast) < lastMergedSave
+            && (row.swipeStateRequestStartedAt ?? .distantPast) < lastMergedSave
+    }
+
+    /// Recheck only pages with visible, stale merged rows. One read covers
+    /// every such row on that page, without refreshing retained discussions.
+    func refreshMergedBookmarks(for row: NewestStory) async {
+        guard needsMergedBookmarkCheck(row), let page = row.listPage,
+              let username, let generation = try? authenticatedGeneration(),
+              let cookie = try? credentialStore.loadCookie(for: baseURL),
+              !cookie.isSecure || baseURL.scheme == "https",
+              checkedMergedPages.insert(page).inserted else { return }
+        let started = Date()
+        do {
+            let bookmarks = try await loadBookmarks(on: page, username: username, cookie: cookie)
+            guard isCurrentSession(generation), let lastMergedSave, started >= lastMergedSave else { return }
+            var states = savedStates
+            for id in bookmarks.merged {
+                guard let saved = bookmarks.saved[id],
+                      (states[id]?.confirmedAt ?? .distantPast) < lastMergedSave else { continue }
+                states[id] = .init(isSaved: saved, confirmedAt: started, isMerged: true)
+            }
+            savedStates = states
+        } catch {
+            // A failed read doesn't undo a confirmed write. Leave the action
+            // neutral and allow the next appearance to try again.
+            if isCurrentSession(generation), let lastMergedSave, started >= lastMergedSave {
+                checkedMergedPages.remove(page)
+            }
+        }
+    }
+
     /// Loading a discussion advances its read marker. Use a list page for the
     /// account's CSRF token and the same JSON action as the site's save form.
-    func saveFromList(_ story: some GenericStory, desiredState: Bool?) async throws {
+    func saveFromList(_ story: NewestStory, desiredState: Bool?) async throws {
         let shortID = story.short_id
         try await perform(.storySave(shortID), reloadOnFailure: false) {
             let generation = try authenticatedGeneration()
@@ -476,33 +534,23 @@ final class LobstersSession: ObservableObject {
             guard !shortID.isEmpty, shortID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
                 throw SessionError.storyPageUnavailable
             }
-            let listURL: URL
-            if desiredState == nil {
-                guard !story.submitter_user.isEmpty, !story.submitter_user.contains("/") else {
-                    throw SessionError.storyPageUnavailable
-                }
-                let page = UserStoryFetcher.submissionPage(shortID: shortID) ?? 1
-                listURL = api.userStoriesURL(username: story.submitter_user, page: page).deletingPathExtension()
-            } else {
-                // An explicit Save or Unsave still works if the row has moved off the page.
-                listURL = api.hottestWebpageURL()
+            // Known directions (including retries) need only a token. A neutral
+            // action needs the form on the actual page that supplied this row.
+            let page = (desiredState == nil || story.isMerged == nil) ? story.listPage ?? .hottest(1) : .hottest(1)
+            var form = try await loadBookmarks(on: page, username: username, cookie: cookie)
+            if desiredState == nil, form.saved[shortID] == nil,
+               !story.submitter_user.isEmpty, !story.submitter_user.contains("/"),
+               page != .submitted(story.submitter_user, 1) {
+                // A story can move off its original feed between requests.
+                guard isCurrentSession(generation) else { throw SessionError.signedOut }
+                form = try await loadBookmarks(on: .submitted(story.submitter_user, 1),
+                                               username: username, cookie: cookie)
             }
-            var request = URLRequest(url: listURL, cachePolicy: .reloadIgnoringLocalCacheData)
-            request.setValue(cookie.requestHeaderValue, forHTTPHeaderField: "Cookie")
-            let list = try await pageLoader.load(request, followRedirects: false)
-            let form = try await StoryListHTMLParser.bookmarkForm(list.html, username: username, shortID: shortID)
-            let desired: Bool
-            if let desiredState {
-                desired = desiredState
-            } else if form.action == api.bookmarkURL(shortID: shortID, saved: true).path {
-                desired = true
-            } else if form.action == api.bookmarkURL(shortID: shortID, saved: false).path {
-                desired = false
-            } else {
+            guard let desired = desiredState ?? form.saved[shortID].map({ !$0 }) else {
                 throw SessionError.storyPageUnavailable
             }
             try Task.checkCancellation()
-            guard isCurrentSession(generation), api.isLobstersURL(listURL) else { throw SessionError.signedOut }
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
             var post = URLRequest(url: api.bookmarkURL(shortID: shortID, saved: desired))
             post.httpMethod = "POST"
             post.setValue(cookie.requestHeaderValue, forHTTPHeaderField: "Cookie")
@@ -520,7 +568,8 @@ final class LobstersSession: ObservableObject {
             guard isCurrentSession(generation) else { throw SessionError.signedOut }
             // A global content refresh would also reload retained discussions.
             let confirmation = StoryInteractionConfirmation(enabled: desired, confirmedAt: Date())
-            coordinator.didSave(shortID: shortID, change: confirmation, username: username)
+            coordinator.didSave(shortID: shortID, change: confirmation, username: username,
+                                merged: story.isMerged == true || form.merged.contains(shortID))
             UserStoryFetcher.confirmInteraction(.save, shortID: shortID, enabled: desired)
         }
     }
@@ -1558,10 +1607,11 @@ final class LobstersSessionCoordinator {
         }
     }
 
-    func didSave(shortID: String, change: LobstersSession.StoryInteractionConfirmation, username: String) {
+    func didSave(shortID: String, change: LobstersSession.StoryInteractionConfirmation, username: String,
+                 merged: Bool = false) {
         compactSessions()
         for session in sessions.compactMap(\.value) where session.isAuthenticated && session.username == username {
-            session.confirmSave(shortID: shortID, change: change)
+            session.confirmSave(shortID: shortID, change: change, merged: merged)
         }
     }
 

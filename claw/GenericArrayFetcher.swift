@@ -160,20 +160,21 @@ extension GenericArrayFetcher where T == NewestStory {
     }
 
     func loadNextStoryPage(after story: NewestStory?, using loader: LobstersPageLoader,
-                           urlForPage: (Int) -> URL, onAppend: () -> Void = {}) async throws {
+                           source: (Int) -> StoryListPage, onAppend: () -> Void = {}) async throws {
         guard let generation = try await beginStoryPagination(after: story) else { return }
         defer {
             if isCurrentContentGeneration(generation) { isLoadingMore = false }
         }
         let requestStartedAt = Date()
-        let url = urlForPage(page)
+        let listPage = source(page)
+        let url = listPage.url
         do {
             let loadedPage = try await loadStoryPage(url, using: loader, generation: generation)
             let stories = try await StoryListHTMLParser.parseOffMain(
                 loadedPage.html, pageURL: loadedPage.response.url ?? url
             )
             guard isCurrentContentGeneration(generation) else { return }
-            appendStoryPage(stories.recordingRequestStarted(at: requestStartedAt))
+            appendStoryPage(stories.recordingRequestStarted(at: requestStartedAt, page: listPage))
             onAppend()
         } catch {
             try handleStoryPageError(error, generation: generation)
