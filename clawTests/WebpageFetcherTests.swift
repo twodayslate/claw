@@ -2777,9 +2777,8 @@ extension WebpageFetcherTests {
         var html = savedPage(["one"])
         WebpageURLProtocol.requestHandler = { request in
             let url = try XCTUnwrap(request.url)
-            let body = url.path == "/saved" || url.path.hasPrefix("/saved/page/")
-                ? html : self.savedPage(["one"]).replacingOccurrences(of: "story saved", with: "story")
-            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            XCTAssertFalse(url.path.hasPrefix("/s/"), "Saved must never visit a discussion")
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(html.utf8))
         }
 
         await coordinator.didAuthenticate(username: "alice", cookie: cookie, source: source)
@@ -2796,8 +2795,15 @@ extension WebpageFetcherTests {
         XCTAssertFalse(try XCTUnwrap(session.isSaved(story)))
         XCTAssertEqual(session.isSaved(profileRow), false)
         XCTAssertTrue(first.items.isEmpty)
-        story.swipeStateRequestStartedAt = now.addingTimeInterval(1)
+        html = savedPage([])
+        try await first.reload()
+        XCTAssertEqual(session.isSaved(profileRow), false, "An empty list must preserve a confirmed unsave")
+        story.swipeStateRequestStartedAt = Date()
         XCTAssertTrue(try XCTUnwrap(session.isSaved(story)), "Newer reads must supersede older confirmations")
+        try await first.reload()
+        XCTAssertNil(session.isSaved(story), "A later removal must invalidate a web save seen only in the feed")
+        XCTAssertEqual(session.isSaved(profileRow), false)
+        html = savedPage(["one"])
         try await first.load()
         XCTAssertEqual(first.items.count, 1)
         XCTAssertEqual(session.isSaved(profileRow), true, "A web save must supersede the older local removal")
@@ -2807,7 +2813,7 @@ extension WebpageFetcherTests {
         XCTAssertEqual(session.isSaved(profileRow), true, "Missing from page one does not mean unsaved")
         html = savedPage(["three"])
         try await first.more(first.items.last)
-        XCTAssertEqual(session.isSaved(profileRow), false, "A complete refresh must reconcile removals")
+        XCTAssertNil(session.isSaved(profileRow), "An external removal and a tag filter look the same in Saved")
 
         html = savedPage(["other"], username: "bob")
         await coordinator.didAuthenticate(username: "bob", cookie: cookie, source: source)
@@ -2828,7 +2834,7 @@ extension WebpageFetcherTests {
 
 extension WebpageFetcherTests {
     @MainActor
-    func testFilteredSavedStoriesVerifyBookmarksOnTheirStoryPages() async throws {
+    func testMissingBookmarksNeverOpenDiscussionsOrReviveStaleFeedState() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WebpageURLProtocol.self]
         let network = URLSession(configuration: config)
@@ -2847,42 +2853,66 @@ extension WebpageFetcherTests {
             .name: LobstersCredentialStore.cookieName, .value: "local-test",
             .domain: APIConfiguration.shared.baseURL.host!, .path: "/"
         ]))
-        let html = savedPage([])
-        var detail = savedPage(["ytdoms"])
-        var verifiedIDs: [String] = []
+        var html = savedPage(["feedonly", "ytdoms"])
         WebpageURLProtocol.requestHandler = { request in
             let url = try XCTUnwrap(request.url)
-            let isSavedList = url.path == "/saved" || url.path.hasPrefix("/saved/page/")
-            if !isSavedList && url.path.hasPrefix("/s/") { verifiedIDs.append(url.lastPathComponent) }
-            let body = isSavedList ? html : detail
-            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            XCTAssertFalse(url.path.hasPrefix("/s/"), "A background visit would mark comments read")
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(html.utf8))
         }
 
         await coordinator.didAuthenticate(username: "alice", cookie: cookie, source: source)
-        let first = try XCTUnwrap(session.savedStories(forProfile: "Alice"))
-        XCTAssertNil(session.savedStories(forProfile: "bob"))
-        var row = NewestStory.placeholder
-        row.short_id = "ytdoms"
+        let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
+        let hottest = HottestFetcher(pageLoader: loader)
+        try await hottest.load()
+        let feedOnly = try XCTUnwrap(hottest.items.first { $0.id == "feedonly" })
+        let row = try XCTUnwrap(hottest.items.first { $0.id == "ytdoms" })
+        XCTAssertEqual(session.isSaved(feedOnly), true)
         coordinator.didSave(shortID: row.id, change: .init(enabled: true, confirmedAt: Date()), username: "alice")
-        try await first.load()
-        XCTAssertTrue(first.items.isEmpty)
-        XCTAssertEqual(session.isSaved(row), true, "Filtered stories retain their verified bookmark")
-        XCTAssertTrue(verifiedIDs.contains("ytdoms"))
+        html = savedPage(["other", "other"])
+        try await saved.load()
+        XCTAssertEqual(saved.skippedStoryCount, 1)
+        XCTAssertEqual(session.isSaved(row), true, "An incomplete list cannot invalidate a bookmark")
+        XCTAssertEqual(session.isSaved(feedOnly), true)
 
-        for invalid in ["<body>Login</body>", savedPage(["ytdoms"], username: "bob"), savedPage(["other"])] {
-            detail = invalid
-            try await first.reload()
-            XCTAssertEqual(session.isSaved(row), true, "An unverified page must not clear a bookmark")
-            XCTAssertFalse(first.loadFailed, "Bookmark verification must not fail the Saved list")
-        }
+        html = savedPage(["other"], more: true)
+        try await saved.reload()
+        XCTAssertEqual(session.isSaved(feedOnly), true, "Page one cannot invalidate a feed-only bookmark")
+        html = savedPage([])
+        try await saved.reload()
+        XCTAssertTrue(saved.items.isEmpty)
+        XCTAssertNil(session.isSaved(feedOnly), "Saved must also invalidate bookmarks first seen in Hottest")
+        XCTAssertNil(session.isSaved(row), "An old feed row cannot resolve a missing bookmark")
 
-        detail = savedPage(["ytdoms"]).replacingOccurrences(of: "story saved", with: "story")
-        try await first.reload()
-        XCTAssertEqual(session.isSaved(row), false, "A verified story page can confirm a web removal")
+        // Removing a tag filter can make the saved story visible in Hottest again.
+        html = savedPage([row.id])
+        try await hottest.reload()
+        let feedRow = try XCTUnwrap(hottest.items.first)
+        XCTAssertEqual(session.isSaved(feedRow), true)
+
+        // An external unsave leaves Saved empty a second time, but the feed is now stale.
+        html = savedPage([])
+        try await saved.reload()
+        XCTAssertNil(session.isSaved(feedRow), "A second refresh must invalidate the intervening Hottest row")
+        XCTAssertNil(session.isSaved(feedOnly))
+        html = savedPage([row.id]).replacingOccurrences(of: "story saved", with: "story")
+        try await hottest.reload()
+        let unsaved = try XCTUnwrap(hottest.items.first)
+        XCTAssertEqual(session.isSaved(unsaved), false)
+        html = savedPage([])
+        try await saved.reload()
+        XCTAssertEqual(session.isSaved(unsaved), false, "A missing story must not erase a confirmed removal")
+
+        html = savedPage([row.id])
+        try await saved.reload()
+        XCTAssertEqual(session.isSaved(row), true, "A bookmark reappearing in Saved is confirmed again")
+        XCTAssertEqual(session.isSaved(unsaved), true)
+        html = savedPage([])
+        try await saved.reload()
+        XCTAssertNil(session.isSaved(unsaved), "A removal predating a later save is stale too")
     }
 
     @MainActor
-    func testLateBookmarkVerificationCannotUndoUnsaveOrSignOut() async throws {
+    func testLateSavedRefreshCannotUndoUnsaveOrSignOut() async throws {
         for signOut in [false, true] {
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [PendingWebpageURLProtocol.self]
@@ -2908,21 +2938,18 @@ extension WebpageFetcherTests {
             var row = NewestStory.placeholder
             row.short_id = "one"
             coordinator.didSave(shortID: row.id, change: .init(enabled: true, confirmedAt: Date()), username: "alice")
-            let requested = expectation(description: "Bookmark verification requested")
+            let requested = expectation(description: "Saved refresh requested")
             var pending: PendingWebpageURLProtocol?
             PendingWebpageURLProtocol.onLoad = { request in
-                if request.request.url?.path.hasPrefix("/s/") == true {
+                if request.request.url?.path == "/saved" {
                     pending = request
                     requested.fulfill()
                 } else {
-                    request.respond(with: self.savedPage([]))
+                    request.respond(with: "<body></body>")
                 }
             }
             let load = Task { try await saved.load() }
             await fulfillment(of: [requested], timeout: 5)
-            // The page is committed, so its appearance can disappear while
-            // verification continues. Later writes and sign-out still win.
-            load.cancel()
             if signOut { await coordinator.didSignOut(source: source) }
             else { coordinator.didSave(shortID: row.id, change: .init(enabled: false, confirmedAt: Date()), username: "alice") }
             try XCTUnwrap(pending).respond(with: savedPage(["one"]))
@@ -3072,7 +3099,7 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
-    func testTerminalSavedFooterFinishesBookmarkReconciliation() async throws {
+    func testTerminalSavedFooterNeverOpensMissingDiscussions() async throws {
         XCTAssertTrue(["localhost", "127.0.0.1"].contains(APIConfiguration.shared.baseURL.host ?? ""))
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [PendingWebpageURLProtocol.self]
@@ -3101,20 +3128,28 @@ extension WebpageFetcherTests {
         profileRow.swipeStateRequestStartedAt = nil
         coordinator.didSave(shortID: profileRow.id,
             change: .init(enabled: true, confirmedAt: Date()), username: "alice")
-        let requested = expectation(description: "Final page verifies bookmark removed outside Claw")
-        var pending: PendingWebpageURLProtocol?
+        let requested = expectation(description: "Footer loads the last page of Saved")
         PendingWebpageURLProtocol.onLoad = { request in
-            switch request.request.url?.path {
+            let path = request.request.url?.path
+            XCTAssertFalse(path?.hasPrefix("/s/") == true, "Pagination must not mark discussions read")
+            switch path {
+            case "", "/": request.respond(with: self.savedPage(["ytdoms"]))
             case "/saved": request.respond(with: self.savedPage(["one"], more: true))
-            case "/saved/page/2": request.respond(with: self.savedPage(["two"]))
-            case "/s/ytdoms":
-                pending = request
+            case "/saved/page/2":
                 requested.fulfill()
+                request.respond(with: self.savedPage(["two"]))
             default: request.respond(with: self.savedPage([]))
             }
         }
         try await saved.load()
         XCTAssertEqual(session.isSaved(profileRow), true)
+
+        // Hottest loads between pages, then another client removes the bookmark.
+        let hottest = HottestFetcher(pageLoader: loader)
+        try await hottest.load()
+        let feedRow = try XCTUnwrap(hottest.items.first)
+        XCTAssertEqual(session.isSaved(feedRow), true)
+
         let (window, previousKeyWindow) = try hostSavedStories(saved, session: session)
         defer {
             window.isHidden = true
@@ -3122,20 +3157,14 @@ extension WebpageFetcherTests {
             previousKeyWindow?.makeKey()
         }
         await fulfillment(of: [requested], timeout: 10)
-        for _ in 0..<50 where saved.isLoadingMore {
+        for _ in 0..<100 where saved.isLoadingMore {
             try await Task.sleep(for: .milliseconds(20))
-        }
-        if saved.isLoadingMore {
-            try XCTUnwrap(pending).respond(with: savedPage(["ytdoms"]).replacingOccurrences(of: "story saved", with: "story"))
-            for _ in 0..<100 where saved.isLoadingMore {
-                try await Task.sleep(for: .milliseconds(20))
-            }
         }
         XCTAssertEqual(saved.items.map(\.id), ["one", "two"])
         XCTAssertFalse(saved.hasMorePages)
         XCTAssertFalse(saved.isLoadingMore)
-        XCTAssertEqual(session.isSaved(profileRow), false,
-            "Finishing the final page must reconcile the external unsave before the footer task ends")
+        XCTAssertNil(session.isSaved(profileRow))
+        XCTAssertNil(session.isSaved(feedRow), "Finishing Saved must invalidate the intervening Hottest row")
     }
 
     @MainActor

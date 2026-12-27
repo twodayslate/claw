@@ -78,14 +78,20 @@ final class LobstersSession: ObservableObject {
             guard savedStories?.username != account else { return }
             savedStories?.invalidateContent()
             savedStories = account.map { SavedStoriesFetcher(username: $0, pageLoader: pageLoader) }
+            lastCompleteSavedRequest = .distantPast
             savedStates.removeAll()
             savedStories?.didLoadPage = { [weak self] list, page, started in
-                await self?.reconcileSavedPage(list, page: page, started: started)
+                self?.reconcileSavedPage(list, page: page, started: started)
             }
         }
     }
     private var savedStories: SavedStoriesFetcher?
-    @Published private var savedStates: [String: StoryInteractionConfirmation] = [:]
+    private var lastCompleteSavedRequest = Date.distantPast
+    private struct SavedState {
+        var isSaved: Bool?
+        let confirmedAt: Date
+    }
+    @Published private var savedStates: [String: SavedState] = [:]
     @Published private(set) var avatarURL: URL?
     @Published private(set) var avatarImage: UIImage?
     @Published private(set) var activeAction: Action?
@@ -406,56 +412,53 @@ final class LobstersSession: ObservableObject {
     }
 
     /// A menu and a swipe may be on different copies of the same story.
-    /// Prefer a successful action until this copy has a newer server response.
+    /// Prefer the latest action or Saved refresh until this copy has a newer server response.
     func isSaved(_ story: some GenericStory) -> Bool? {
         guard let savedStories else { return nil }
         let state = story.swipeState
-        if let change = savedStates[story.short_id],
-           state.saved == nil || (state.requestStartedAt ?? .distantPast) <= change.confirmedAt {
-            return change.enabled
+        let bookmark = savedStates[story.short_id]
+        if let bookmark,
+           state.saved == nil || (state.requestStartedAt ?? .distantPast) <= bookmark.confirmedAt {
+            return bookmark.isSaved
         }
         // Public feed rows can outlive an account switch while refreshing.
         guard let started = state.requestStartedAt, started >= savedStories.signedInAt else { return nil }
+        // A missing bookmark makes an older positive feed row uncertain, even if
+        // only the feed had seen it. A confirmed removal still agrees with Saved.
+        if state.saved == true, started <= lastCompleteSavedRequest, bookmark?.isSaved != true {
+            return nil
+        }
         return state.saved
     }
 
     fileprivate func confirmSave(shortID: String, change: StoryInteractionConfirmation) {
-        savedStates[shortID] = change
+        savedStates[shortID] = .init(isSaved: change.enabled, confirmedAt: change.confirmedAt)
         savedStories?.confirm(shortID: shortID, saved: change.enabled)
     }
 
-    private func reconcileSavedPage(_ list: SavedStoriesFetcher, page: [NewestStory], started: Date) async {
+    private func reconcileSavedPage(_ list: SavedStoriesFetcher, page: [NewestStory], started: Date) {
         guard list === savedStories else { return }
         // Profile JSON has no account state. Carry newer web saves over to those
         // rows without triggering another reload or treating a partial list as complete.
         var states = savedStates
         for story in page where (states[story.id]?.confirmedAt ?? .distantPast) <= started {
-            states[story.id] = .init(enabled: true, confirmedAt: started)
+            states[story.id] = .init(isSaved: true, confirmedAt: started)
+        }
+        if !list.hasMorePages, list.skippedStoryCount == 0 {
+            // Tag filters can hide a bookmark. Fetching its discussion to check
+            // would mark comments read, so wait for a normal, newer response.
+            let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
+            let ids = Set(list.items.map(\.id))
+            // Keep the last confirmation time so a newer feed can still establish
+            // an unsave. The final request covers rows loaded between pages.
+            for (id, bookmark) in savedStates where bookmark.isSaved == true && bookmark.confirmedAt <= firstRequest {
+                if !ids.contains(id) {
+                    states[id]?.isSaved = nil
+                }
+            }
+            lastCompleteSavedRequest = started
         }
         savedStates = states
-        guard !list.hasMorePages, list.skippedStoryCount == 0 else { return }
-        let generation = list.captureContentGeneration()
-        let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
-        let ids = Set(list.items.map(\.id))
-        // Saved also applies tag filters. Absence from the list cannot prove an unsave.
-        for (id, state) in states where state.enabled && state.confirmedAt <= firstRequest && !ids.contains(id) {
-            guard list === savedStories, list.isCurrentContentGeneration(generation) else { return }
-            let checkedAt = Date()
-            do {
-                let url = APIConfiguration.shared.storyURL(shortId: id)
-                let page = try await pageLoader.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
-                let saved = try await StoryListHTMLParser.savedState(page.html, pageURL: page.response.url ?? url,
-                                                                    username: list.username, shortID: id)
-                try Task.checkCancellation()
-                guard list === savedStories, list.isCurrentContentGeneration(generation) else { return }
-                if (savedStates[id]?.confirmedAt ?? .distantPast) <= checkedAt {
-                    savedStates[id] = .init(enabled: saved, confirmedAt: checkedAt)
-                }
-            } catch {
-                // Preserve the last verified bookmark if the account or page cannot be checked.
-                if Task.isCancelled || error is CancellationError { return }
-            }
-        }
     }
 
     /// Apply the displayed state; neutral labels without account state still toggle the webpage.

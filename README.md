@@ -188,7 +188,9 @@ Tap the bookmark in a discussion or press and hold a story and choose
 
 Saved uses the same list as Lobsters on the web. Tap a story to open its
 discussion, scroll to load more, or pull down to refresh after saving on
-another device. Signing out clears the list from Claw.
+another device. Refreshing Saved leaves unread comments intact. Tag filters
+can hide a bookmark, so Claw may show **Save / Unsave** until it can confirm
+the story’s status. Signing out clears the list from Claw.
 
 ### Swipe gestures (iOS 27 and later)
 

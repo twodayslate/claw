@@ -1000,7 +1000,55 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(incoming.isHittable, "A ranked page boundary must not skip a saved story")
     }
 
-    func testFilteredSavedStoryRetainsProfileBookmark() throws {
+    private func refreshSavedStories(in app: XCUIApplication, untilVisible element: XCUIElement) {
+        let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
+        // The first pull can just return to the top of the profile.
+        for _ in 0..<2 where !element.exists {
+            scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35)).press(forDuration: 0.1,
+                thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.9)))
+            if element.waitForExistence(timeout: 8) { return }
+        }
+        // Rows below the profile header are lazy and may still be offscreen.
+        scroll(scrollView, untilHittable: element)
+        XCTAssertTrue(element.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testSavedRefreshPreservesUnreadCommentsAfterExternalUnsave() async throws {
+        let original = try storyActionState(storyID: "lnktgt")
+        let replacement = try storyActionState()
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden,
+                                          filtered: original.filtered, storyID: "lnktgt")
+            _ = try self.storyActionState(saved: replacement.saved, hidden: replacement.hidden,
+                                          filtered: replacement.filtered)
+        }
+        _ = try storyActionState(saved: false, hidden: false, filtered: false)
+        _ = try storyActionState(saved: true, hidden: false, filtered: false, storyID: "lnktgt")
+        app.launchArguments += ["-tabBarMinimizePreference", "never"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        openSavedStories(in: app)
+        let row = app.staticTexts["story-row-lnktgt"].firstMatch
+        let newRow = app.staticTexts["story-row-\(try localStoryID())"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        XCTAssertFalse(newRow.exists)
+        let before = try await linkTargetReadTimestamp()
+        _ = try storyActionState(saved: false, storyID: "lnktgt")
+        _ = try storyActionState(saved: true)
+        // A lazy row can disappear just by scrolling. Require the new bookmark
+        // to appear so we know the refresh actually reached the server.
+        refreshSavedStories(in: app, untilVisible: newRow)
+        XCTAssertFalse(row.exists)
+        // A discussion request could finish after the list has already updated.
+        try await Task.sleep(for: .seconds(3))
+        let after = try await linkTargetReadTimestamp()
+        XCTAssertEqual(after, before, "Refreshing Saved must not mark a missing story read")
+    }
+
+    func testFilteredSavedStoryKeepsBookmarkAndShowsNeutralAction() throws {
         let original = try storyActionState()
         let storyID = try localStoryID()
         let app = configuredApplication()
@@ -1017,13 +1065,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         _ = try storyActionState(filtered: true)
         let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
-        let empty = app.staticTexts["No saved stories"]
-        for _ in 0..<4 where !empty.exists {
-            scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35)).press(forDuration: 0.1,
-                thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.9)))
-            if empty.waitForExistence(timeout: 8) { break }
-        }
-        XCTAssertTrue(empty.exists)
+        refreshSavedStories(in: app, untilVisible: app.staticTexts["No saved stories"])
         // The tag filter can also remove this story from Hottest. Follow the
         // profile's inviter link without relaunching the app and its session.
         let inviter = app.buttons["Invited by System"]
@@ -1043,7 +1085,7 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(action.waitForExistence(timeout: 10))
         addScreenshot(named: "Filtered story bookmark")
         XCTAssertTrue(try storyActionState().saved)
-        XCTAssertEqual(action.label, "Unsave")
+        XCTAssertEqual(action.label, "Save / Unsave")
     }
 
     func testSavedStoriesArePrivateToOwnProfile() throws {
@@ -1213,10 +1255,11 @@ class clawUITests: XCTestCase {
     }
 
     private func storyActionState(saved: Bool? = nil, hidden: Bool? = nil,
-                                  loseSaveResponse: Bool? = nil, filtered: Bool? = nil) throws -> StoryActionState {
+                                  loseSaveResponse: Bool? = nil, filtered: Bool? = nil,
+                                  storyID: String? = nil) throws -> StoryActionState {
         var url = try XCTUnwrap(URLComponents(url: localBaseURL(), resolvingAgainstBaseURL: true))
         url.path = "/_claw_test/story_action_state"
-        url.queryItems = [URLQueryItem(name: "story_id", value: try localStoryID())]
+        url.queryItems = [URLQueryItem(name: "story_id", value: try storyID ?? localStoryID())]
         if let saved { url.queryItems?.append(URLQueryItem(name: "saved", value: String(saved))) }
         if let hidden { url.queryItems?.append(URLQueryItem(name: "hidden", value: String(hidden))) }
         if let filtered { url.queryItems?.append(URLQueryItem(name: "filtered", value: String(filtered))) }
@@ -3157,15 +3200,15 @@ class clawUITests: XCTestCase {
         flip(restored, expecting: initial)
     }
 
+    private func linkTargetReadTimestamp() async throws -> Double {
+        let marker = try localBaseURL().appendingPathComponent("_claw_test/link_read_timestamp")
+        let (data, response) = try await URLSession.shared.data(from: marker)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try XCTUnwrap(Double(String(decoding: data, as: UTF8.self)))
+    }
+
     @MainActor
     func testSignedInStoryPreviewOnlyMarksReadOnCommit() async throws {
-        let marker = try localBaseURL().appendingPathComponent("_claw_test/link_read_timestamp")
-        func readTimestamp() async throws -> Double {
-            let (data, response) = try await URLSession.shared.data(from: marker)
-            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-            return try XCTUnwrap(Double(String(decoding: data, as: UTF8.self)))
-        }
-
         let app = configuredApplication()
         app.launchArguments += ["-linkPeekEnabled", "YES"]
         app.launch()
@@ -3173,7 +3216,7 @@ class clawUITests: XCTestCase {
         try openLocalStory("lnksrc", in: app)
         let card = app.buttons["link-card-/s/lnktgt"]
         XCTAssertTrue(card.waitForExistence(timeout: 30))
-        let before = try await readTimestamp()
+        let before = try await linkTargetReadTimestamp()
         card.press(forDuration: 1)
         let preview = app.otherElements["Preview"]
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
@@ -3181,7 +3224,7 @@ class clawUITests: XCTestCase {
         try await Task.sleep(for: .seconds(3))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5)).tap()
         XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
-        let dismissed = try await readTimestamp()
+        let dismissed = try await linkTargetReadTimestamp()
         XCTAssertEqual(dismissed, before)
 
         card.press(forDuration: 1)
@@ -3189,7 +3232,7 @@ class clawUITests: XCTestCase {
         preview.tap()
         XCTAssertTrue(app.staticTexts["story-title-lnktgt"].waitForExistence(timeout: 30))
         for _ in 0..<30 {
-            if try await readTimestamp() > before { return }
+            if try await linkTargetReadTimestamp() > before { return }
             try await Task.sleep(for: .milliseconds(500))
         }
         XCTFail("Opening the preview did not advance the signed-in read marker")
