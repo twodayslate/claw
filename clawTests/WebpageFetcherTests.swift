@@ -3034,6 +3034,44 @@ extension WebpageFetcherTests {
 
 extension WebpageFetcherTests {
     @MainActor
+    func testSavedFooterLoadsConsecutivePages() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: configuration)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, storedCredentialPolicy: .never,
+            throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let saved = SavedStoriesFetcher(username: "alice", pageLoader: loader)
+        let lastPage = expectation(description: "Visible Saved footer reaches page four")
+        var paths: [String] = []
+        WebpageURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertTrue(["localhost", "127.0.0.1"].contains(url.host ?? ""))
+            paths.append(url.path)
+            let page = Int(url.lastPathComponent) ?? 1
+            let html = self.savedPage(["page\(page)"], more: page < 4)
+            if page == 4 { lastPage.fulfill() }
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+        }
+        try await saved.loadIfEmpty()
+        let (window, previousKeyWindow) = try hostSavedStories(saved, session: LobstersSession())
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        await fulfillment(of: [lastPage], timeout: 10)
+        for _ in 0..<100 where saved.isLoadingMore {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(paths, ["/saved", "/saved/page/2", "/saved/page/3", "/saved/page/4"])
+        XCTAssertEqual(saved.items.map(\.id), ["page1", "page2", "page3", "page4"])
+        XCTAssertFalse(saved.hasMorePages)
+        XCTAssertFalse(saved.isLoadingMore)
+        XCTAssertFalse(saved.loadFailed)
+    }
+
+    @MainActor
     func testTerminalSavedFooterFinishesBookmarkReconciliation() async throws {
         XCTAssertTrue(["localhost", "127.0.0.1"].contains(APIConfiguration.shared.baseURL.host ?? ""))
         let configuration = URLSessionConfiguration.ephemeral
@@ -3077,19 +3115,7 @@ extension WebpageFetcherTests {
         }
         try await saved.load()
         XCTAssertEqual(session.isSaved(profileRow), true)
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
-        let window = UIWindow(windowScene: scene)
-        let content = NavigationStack {
-            ScrollView { SavedStoriesView(saved: saved) }
-        }
-        .environment(SettingsV2())
-        .environmentObject(session)
-        .environmentObject(StoreKitModel.pro)
-        .environmentObject(ObservableURL())
-        .modelContainer(PersistenceControllerV2(inMemory: true).container)
-        window.rootViewController = UIHostingController(rootView: content)
-        window.makeKeyAndVisible()
+        let (window, previousKeyWindow) = try hostSavedStories(saved, session: session)
         defer {
             window.isHidden = true
             window.rootViewController = nil
@@ -3110,5 +3136,23 @@ extension WebpageFetcherTests {
         XCTAssertFalse(saved.isLoadingMore)
         XCTAssertEqual(session.isSaved(profileRow), false,
             "Finishing the final page must reconcile the external unsave before the footer task ends")
+    }
+
+    @MainActor
+    private func hostSavedStories(_ saved: SavedStoriesFetcher, session: LobstersSession) throws -> (UIWindow, UIWindow?) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let content = NavigationStack {
+            ScrollView { SavedStoriesView(saved: saved) }
+        }
+        .environment(SettingsV2())
+        .environmentObject(session)
+        .environmentObject(StoreKitModel.pro)
+        .environmentObject(ObservableURL())
+        .modelContainer(PersistenceControllerV2(inMemory: true).container)
+        window.rootViewController = UIHostingController(rootView: content)
+        window.makeKeyAndVisible()
+        return (window, previousKeyWindow)
     }
 }

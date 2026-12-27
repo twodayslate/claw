@@ -79,13 +79,17 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
             }
             hasMorePages = result.hasNext
             failedPage = nil
-            // Publishing the page can remove its footer or change the footer's
-            // task ID. Finish reconciling this committed page independently of
-            // that appearance's cancellation, while rejecting superseded content.
-            await Task {
-                guard isCurrentContentGeneration(generation) else { return }
+            if result.hasNext {
                 await didLoadPage?(self, stories.stories, started)
-            }.value
+            } else {
+                // Publishing the final page removes its footer. Finish its
+                // bookmark verification independently of that appearance's
+                // cancellation, while rejecting superseded content.
+                await Task {
+                    guard isCurrentContentGeneration(generation) else { return }
+                    await didLoadPage?(self, stories.stories, started)
+                }.value
+            }
         } catch {
             guard isCurrentContentGeneration(generation) else { return }
             defer { if loadFailed { failedPage = number } }
