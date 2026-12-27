@@ -3090,6 +3090,109 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testSaveOnRetainedNewestSubmissionChecksForMergeBeforeUpdatingHeadline() async throws {
+        try await withBookmarkSession { session, _ in
+            var submission = NewestStory.placeholder
+            submission.short_id = "sub"
+            submission.listPage = .newest(1)
+            submission.submitter_user = "test"
+            submission.user_saved = false
+            submission.isMerged = false
+            submission.swipeStateRequestStartedAt = Date()
+            var headline = submission
+            headline.short_id = "lead"
+            headline.listPage = .hottest(1)
+            headline.isMerged = true
+
+            var saved = false
+            var paths: [String] = []
+            var moved = true
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                let path = url.path == "/" ? "" : url.path
+                paths.append(path)
+                let body: String
+                switch path {
+                case "/~test/stories", "":
+                    // The token is still usable if another submission has pushed this one off page one.
+                    let id = path.isEmpty ? "lead" : (moved ? "other" : "sub")
+                    let marker = id == "other" ? "" : #"<span class="merge">merged</span>"#
+                    body = """
+                    <meta name="csrf-token" content="token"><body data-username="alice">
+                    <li id="story_\(id)">\(marker)<form class="saver"
+                    action="/stories/\(id)/\(saved ? "unsave" : "save")"></form></li></body>
+                    """
+                case "/stories/sub/save", "/stories/sub/unsave":
+                    XCTAssertEqual(request.httpMethod, "POST")
+                    saved = path.hasSuffix("/save")
+                    body = #"{"saved":\#(saved)}"#
+                default:
+                    XCTFail("Unexpected lookup \(path)")
+                    throw URLError(.badURL)
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+            for desired in [true, false] {
+                paths.removeAll()
+                try await session.saveFromList(submission, desiredState: desired)
+                XCTAssertEqual(session.isSaved(submission), desired)
+                XCTAssertNil(session.isSaved(headline))
+                await session.refreshMergedBookmarks(for: headline)
+                XCTAssertEqual(session.isSaved(headline), desired)
+                XCTAssertEqual(paths, ["/~test/stories", "/stories/sub/\(desired ? "save" : "unsave")", ""])
+                moved = false
+            }
+        }
+    }
+
+    @MainActor
+    func testSavedRefreshDiscoversMergeAfterNewestLoaded() async throws {
+        try await withBookmarkSession { session, _ in
+            let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
+            var row = NewestStory.placeholder
+            row.short_id = "sub"
+            row.submitter_user = "test"
+            row.listPage = .newest(1)
+            row.isMerged = false
+            row.user_saved = false
+            row.swipeStateRequestStartedAt = Date()
+            var merged = false
+            var paths: [String] = []
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                paths.append(url.path)
+                let body: String
+                switch url.path {
+                case "/saved":
+                    body = merged ? self.savedPage(["lead"], more: true).replacingOccurrences(
+                        of: "<h2", with: "<span class='merge'>2</span><h2") : self.savedPage([])
+                case "/~test/stories":
+                    body = """
+                    <meta name="csrf-token" content="token"><body data-username="alice">
+                    <li id="story_sub"><span class="merge">merged</span>
+                    <form class="saver" action="/stories/sub/unsave"></form></li></body>
+                    """
+                default:
+                    XCTFail("Unexpected lookup \(url)")
+                    throw URLError(.badURL)
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+            try await saved.load()
+            await session.refreshMergedBookmarks(for: row)
+            XCTAssertEqual(paths, ["/saved"])
+            XCTAssertEqual(session.isSaved(row), false)
+            merged = true
+            try await saved.load()
+            XCTAssertTrue(saved.hasMorePages)
+            await session.refreshMergedBookmarks(for: row)
+            await session.refreshMergedBookmarks(for: row)
+            XCTAssertEqual(session.isSaved(row), true)
+            XCTAssertEqual(paths, ["/saved", "/saved", "/~test/stories"])
+        }
+    }
+
+    @MainActor
     func testListBookmarksRequireTheCurrentAccountAndConfirmedState() async throws {
         try await withBookmarkSession { session, _ in
             let base = APIConfiguration.shared.baseURL
@@ -3200,11 +3303,17 @@ extension WebpageFetcherTests {
                 (.submitted("test", 2), true, "unsave", ["/hidden", "/hidden/page/2", "/hidden/page/3"]),
                 (.hottest(1), nil, "save", ["", "/page/2"]),
                 (.hottest(2), nil, "unsave", ["/page/2", "/page/3", ""]),
-                (.hottest(1), nil, "unsave", ["", "/page/2", first, second]),
+                (.hottest(1), nil, "save", ["", "/page/2", "/hidden"]),
+                (.hottest(1), nil, "unsave", ["", "/page/2", "/hidden", first, "/hidden/page/2"]),
+                (.hottest(1), nil, "unsave", ["", "/page/2", "/hidden", first, "/hidden/page/2", second]),
+                // The last story on profile page two predates the target. Skip page three.
+                (.hottest(1), nil, "save", ["", "/page/2", "/hidden", first, "/hidden/page/2",
+                    second, "/hidden/page/3", "/hidden/page/4"]),
                 (.tag(["ios"], 2), nil, "save", ["/t/ios/page/2", "/t/ios/page/3", "/t/ios"]),
-                (.tag(["ios"], 1), nil, "save", ["/t/ios", "/t/ios/page/2", first, second, third]),
+                (.tag(["ios"], 1), nil, "save", ["/t/ios", "/t/ios/page/2", "/hidden", first,
+                    "/hidden/page/2", second, "/hidden/page/3", third]),
                 (.saved(1), nil, "unsave", ["/saved", "/saved/page/2"]),
-                (.saved(1), nil, "unsave", ["/saved", "/saved/page/2", first, second]),
+                (.saved(1), nil, "unsave", ["/saved", "/saved/page/2", "/hidden", first, "/hidden/page/2", second]),
                 (.newest(2), nil, "save", [first, second]),
                 (.newest(3), nil, "unsave", [first, second, third]),
                 (.newest(1), nil, "save", [first, second, third]),
@@ -3229,12 +3338,13 @@ extension WebpageFetcherTests {
                         body = #"{"saved":\#(scenario.action == "save")}"#
                     } else {
                         let found = path == scenario.lookups.last
-                        // The profile can include newer stories filtered out of Newest.
-                        let filtered = scenario.page == .newest(1)
+                        // Some submitters have more pages even after passing the target date.
+                        let longProfile = scenario.page == .newest(1) || scenario.page == .tag(["ios"], 1)
+                            || scenario.page == .hottest(1)
                         let timestamp = scenario.lookups.contains(third) ? "1700000000" : "1500000000"
-                        let byline = filtered ? #"<span class="byline"><time data-at-unix="\#(timestamp)"></time></span>"# : ""
+                        let byline = longProfile ? #"<span class="byline"><time data-at-unix="\#(timestamp)"></time></span>"# : ""
                         var next = ""
-                        if path == first || (path == second && (filtered || scenario.lookups.contains(third))) {
+                        if path == first || (path == second && (longProfile || scenario.lookups.contains(third))) {
                             next = #"<a rel="next" href="\#(path == first ? second : third)">Next</a>"#
                         } else if path.hasPrefix("/hidden") {
                             let number = path == "/hidden" ? 1 : Int(url.lastPathComponent)!
