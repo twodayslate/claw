@@ -1043,6 +1043,57 @@ class clawUITests: XCTestCase {
     }
 
     @MainActor
+    func testSavingHiddenProfileStoryDoesNotReopenDiscussion() async throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Gestures require iOS 27") }
+        let id = "lnktgt"
+        let base = try localBaseURL()
+        let original = try storyActionState(storyID: id)
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden,
+                                          filtered: original.filtered, storyID: id)
+        }
+        _ = try storyActionState(saved: false, hidden: false, filtered: false, storyID: id)
+        app.launchArguments += ["-clawUITestBaseURL", base.absoluteString, "-tabBarMinimizePreference", "never",
+                                "-swipe.stories.right.short", "hide", "-swipe.stories.right.long", "none"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~test")))
+        XCTAssertTrue(app.navigationBars["test"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
+        let row = app.staticTexts.matching(identifier: "story-row-\(id)")
+            .matching(NSPredicate(format: "label == %@", "Claw native link target")).firstMatch
+        scroll(app.scrollViews["user-profile-scroll"].firstMatch, untilHittable: row)
+        XCTAssertTrue(row.isHittable)
+        swipeGesturePreview(row, from: 0.1, to: 0.6, in: app)
+        let hide = app.buttons["swipe-hide"].firstMatch
+        XCTAssertTrue(hide.waitForExistence(timeout: 10))
+        hide.tap()
+        for _ in 0..<40 {
+            if try storyActionState(storyID: id).hidden { break }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTAssertTrue(try storyActionState(storyID: id).hidden)
+        // Hide uses the discussion. The subsequent bookmark must leave that
+        // read timestamp alone, even though the submission is now hidden.
+        let before = try await linkTargetReadTimestamp()
+        row.press(forDuration: 1.2)
+        let save = app.buttons["story-save-\(id)"].firstMatch
+        waitForLabel("Save", on: save)
+        save.tap()
+        for _ in 0..<40 {
+            if try storyActionState(storyID: id).saved { break }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        let updated = try storyActionState(storyID: id)
+        XCTAssertTrue(updated.saved)
+        XCTAssertTrue(updated.hidden)
+        let after = try await linkTargetReadTimestamp()
+        XCTAssertEqual(after, before)
+    }
+
+    @MainActor
     func testSavedRefreshPreservesUnreadCommentsAfterExternalUnsave() async throws {
         let original = try storyActionState(storyID: "lnktgt")
         let replacement = try storyActionState()

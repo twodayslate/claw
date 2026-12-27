@@ -196,7 +196,8 @@ private struct StoryActions<S: GenericStory, Share: View>: ViewModifier {
                     return
                 }
                 let confirmation = try await session.performStoryInteraction(interaction, desiredState: desiredState,
-                    shortID: story.short_id, commentsURL: URL(string: story.comments_url))
+                    shortID: story.short_id, commentsURL: URL(string: story.comments_url),
+                    mergedSubmissionIDs: (story as? Story)?.mergedSubmissionIDs ?? [])
                 if interaction != .save {
                     confirmations.confirm(interaction, enabled: confirmation.enabled, confirmedAt: confirmation.confirmedAt)
                 }

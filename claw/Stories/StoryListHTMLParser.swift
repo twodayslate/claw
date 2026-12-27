@@ -51,12 +51,10 @@ struct StoryListHTMLParser {
             for row in try document.select("li[id^=story_]").array() {
                 let id = String(row.id().dropFirst("story_".count))
                 if try !row.select("span.merge").isEmpty() { result.merged.insert(id) }
-                guard let action = try row.select("form.saver").first()?.attr("action") else { continue }
-                switch action {
-                case "/stories/\(id)/save": result.saved[id] = false
-                case "/stories/\(id)/unsave": result.saved[id] = true
-                default: continue
-                }
+                guard let form = try row.select("form.saver").first(),
+                      let bookmark = try LobstersHTMLParser.bookmark(from: form),
+                      bookmark.id == id else { continue }
+                result.saved[id] = bookmark.saved
             }
             return result
         }.value

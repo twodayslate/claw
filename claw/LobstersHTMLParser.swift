@@ -58,6 +58,18 @@ enum LobstersHTMLParser {
         return URL(string: source, relativeTo: pageURL)?.absoluteURL
     }
 
+    /// A saver form names a submission and advertises the *next* action.
+    static func bookmark(from form: Element) throws -> (id: String, saved: Bool)? {
+        let path = try form.attr("action").split(separator: "/", omittingEmptySubsequences: false)
+        guard path.count == 4, path[0].isEmpty, path[1] == "stories", !path[2].isEmpty,
+              path[2].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+        switch path[3] {
+        case "save": return (String(path[2]), false)
+        case "unsave": return (String(path[2]), true)
+        default: return nil
+        }
+    }
+
     static func storyFields(
         from element: Element,
         pageURL: URL
