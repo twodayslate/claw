@@ -45,11 +45,8 @@ final class BookmarkStore {
         let cached = records.entries[story.short_id]
         let row = story.swipeState
         guard let saved = row.saved, let started = row.requestStartedAt,
-              started >= savedStories.signedInAt, started > (cached?.started ?? .distantPast)
-        else { return cached }
-        let missing = saved && started <= records.completeThrough && cached?.state != .saved
-        return Entry(state: missing ? .unknown : State(saved), started: started,
-                     merged: story.isMerged == true)
+              started >= savedStories.signedInAt else { return cached }
+        return records.newerEntry(story.short_id, saved: saved, started: started, merged: story.isMerged) ?? cached
     }
 
     func state(for story: some GenericStory) -> State {
@@ -70,8 +67,7 @@ final class BookmarkStore {
     }
 
     func record(_ id: String, saved: Bool, started: Date, merged: Bool? = nil) {
-        let change = records.accept(id, saved: saved, started: started, merged: merged)
-        if let change { publish([change], at: started) }
+        if records.accept(id, saved: saved, started: started, merged: merged) { restartChecks() }
     }
 
     /// A user action gets the next available request slot, even when another
@@ -94,29 +90,27 @@ final class BookmarkStore {
     func confirm(_ id: String, saved: Bool, merged: Bool?) {
         let now = Date()
         // An absent form supplies a token but cannot rule out a merge.
-        if let change = records.accept(id, saved: saved, started: now, merged: merged != false, write: true) {
-            publish([change], at: now)
+        if records.accept(id, saved: saved, started: now, merged: merged != false, source: .confirmation) {
+            restartChecks()
         }
         savedStories.confirm(shortID: id, saved: saved)
     }
 
     private func reconcile(_ page: [NewestStory], started: Date) {
         let complete = !savedStories.hasMorePages && savedStories.skippedStoryCount == 0
-        var changes = Set<Change>()
+        var changed = false
         for story in page {
-            if let change = records.accept(story.id, saved: true, started: started, merged: story.isMerged) {
-                changes.insert(change)
+            if records.accept(story.id, saved: true, started: started, merged: story.isMerged) {
+                changed = true
             }
         }
         if complete {
             records.completeSavedList(Set(savedStories.items.map(\.id)), started: started)
         }
-        if complete || page.contains(where: { $0.isMerged == true }) { changes.insert(.merged) }
-        publish(changes, at: started)
-    }
-
-    private func publish(_ changes: Set<Change>, at date: Date) {
-        if records.requireVerification(changes, at: date) { restartChecks() }
+        if complete || page.contains(where: { $0.isMerged == true }) {
+            changed = records.invalidate(.merged, before: started) || changed
+        }
+        if changed { restartChecks() }
     }
 
     private func restartChecks() {
@@ -136,110 +130,140 @@ final class BookmarkStore {
               let reason = records.reason(for: entry), records.shouldCheck(entry, for: reason),
               let page = lookup.next() {
             let candidate = entry.merged ? nil : story.short_id
-            let pagination = await batch.load(page, using: client, candidate: candidate) { [weak self] result, started in
+            let pagination = await batch.load(page, using: client, candidate: candidate,
+                                              after: reason.date) { [weak self] result, started, retry in
                 guard let self, self.checks === batch else { return }
-                let conflicts = self.records.acceptPage(result, started: started, checkedAt: batch.completedDates)
-                if batch.retryEarlierPages(checkedAt: conflicts) {
-                    self.revision += 1
+                var changed = false
+                for (id, saved) in result.saved {
+                    if self.records.accept(id, saved: saved, started: started, merged: result.merged.contains(id),
+                                           source: retry ? .followUp : .check(trigger: reason.date)) {
+                        changed = true
+                    }
                 }
+                // Keep the batch and its limits. Only pages older than the
+                // conflicting evidence need a second request.
+                if changed { self.revision += 1 }
             }
             guard let pagination else { return }
             lookup.advance(after: page, pagination: pagination)
         }
     }
 
+    private enum Source: Equatable {
+        case observation, confirmation, check(trigger: Date), followUp
+    }
+
     private struct Entry {
         var state: State
         let started: Date
-        let merged: Bool
-        var needsFollowUp = false
+        let mergedSince: Date?
+        var merged: Bool { mergedSince != nil }
     }
 
-    /// Each event applies only to observations older than its request. Keeping
-    /// the latest event of each kind also covers rows first displayed later.
-    private enum Change: Hashable {
-        case merged, membershipChanged, firstMerged(State)
+    /// A merge marker is evidence that an older answer may be stale, never
+    /// proof that two submissions share a bookmark.
+    private enum Scope: Hashable {
+        case all, merged, discovery(State), conflict(State)
 
         func affects(_ entry: Entry) -> Bool {
             switch self {
+            case .all: true
             case .merged: entry.merged
-            case .membershipChanged: true
-            case .firstMerged(let state): entry.state != state
+            case .discovery(let state): !entry.merged && entry.state != state
+            case .conflict(let state): entry.merged && entry.state != state
             }
         }
     }
 
-    /// Pure account state. A merge marker never proves that two IDs share a topic.
+    private struct Verification {
+        let scope: Scope
+        let date: Date
+    }
+
+    /// Per-submission answers and the evidence that can invalidate them.
+    /// Presentation order and the page cache have no bearing on freshness.
     private struct Records {
-        var entries: [String: Entry] = [:]
-        var completeThrough = Date.distantPast
-        private var changes: [Change: Date] = [:]
+        private(set) var entries: [String: Entry] = [:]
+        private var completedList: (ids: Set<String>, started: Date)?
+        private var cutoffs: [Scope: Date] = [:]
 
-        mutating func requireVerification(_ events: Set<Change>, at date: Date) -> Bool {
-            var changed = false
-            for event in events where date > (changes[event] ?? .distantPast) {
-                changes[event] = date
-                changed = true
-            }
-            return changed
-        }
-
-        func reason(for entry: Entry) -> Change? {
-            if entry.needsFollowUp { return .merged }
-            for change in [Change.membershipChanged, .merged, .firstMerged(.saved), .firstMerged(.unsaved)]
-                where change.affects(entry) && entry.started < (changes[change] ?? .distantPast) {
-                return change
-            }
-            return nil
-        }
-
-        func shouldCheck(_ entry: Entry, for change: Change) -> Bool {
-            guard !entry.merged, case .firstMerged = change, let date = changes[change] else { return true }
-            // Prefer an already known merged submission over speculative author lookups.
-            return !entries.values.contains { $0.merged && $0.started < date && change.affects($0) }
-        }
-
-        mutating func accept(_ id: String, saved: Bool, started: Date, merged: Bool?, write: Bool = false) -> Change? {
+        func newerEntry(_ id: String, saved: Bool, started: Date, merged: Bool?) -> Entry? {
             let previous = entries[id]
-            guard started >= completeThrough, started > (previous?.started ?? .distantPast) else { return nil }
-            let entry = Entry(state: State(saved), started: started, merged: merged ?? previous?.merged ?? false)
-            entries[id] = entry
-            if previous?.merged == true {
-                return write || !entry.merged || previous?.state != entry.state ? .merged : nil
+            guard started > (previous?.started ?? .distantPast) else { return nil }
+            let isMerged = merged ?? previous?.merged ?? false
+            let since = isMerged ? previous?.mergedSince ?? started : nil
+            var state = State(saved)
+            if saved, let list = completedList, started <= list.started, !list.ids.contains(id) {
+                state = .unknown
             }
-            guard entry.merged else { return nil }
-            if write || previous != nil { return .membershipChanged }
-            return .firstMerged(entry.state)
+            return Entry(state: state, started: started, mergedSince: since)
         }
 
-        mutating func completeSavedList(_ listed: Set<String>, started: Date) {
-            // A filter can hide a saved story. Absence only invalidates positive
-            // observations through the last request. A local write restarts pagination.
+        mutating func completeSavedList(_ ids: Set<String>, started: Date) {
+            // Absence can be a filter. It invalidates older positive facts only.
+            // A listed ID keeps the timestamp of the page that actually showed it.
+            completedList = (ids, started)
             for (id, entry) in entries where entry.state == .saved && entry.started <= started {
-                if !listed.contains(id) { entries[id]?.state = .unknown }
+                if !ids.contains(id) { entries[id]?.state = .unknown }
             }
-            completeThrough = started
         }
 
-        mutating func acceptPage(_ page: StoryListHTMLParser.Bookmarks, started: Date,
-                                 checkedAt: Set<Date>) -> Set<Date> {
-            var changedStates = Set<State>()
-            var split = false
-            for (id, saved) in page.saved {
-                let merged = page.merged.contains(id)
-                guard accept(id, saved: saved, started: started, merged: merged) != nil else { continue }
-                if merged { changedStates.insert(State(saved)) } else { split = true }
+        mutating func invalidate(_ scope: Scope, before date: Date) -> Bool {
+            guard date > (cutoffs[scope] ?? .distantPast) else { return false }
+            cutoffs[scope] = date
+            return true
+        }
+
+        func reason(for entry: Entry) -> Verification? {
+            var result: Verification?
+            for (scope, date) in cutoffs where date > entry.started && scope.affects(entry) {
+                if date > (result?.date ?? .distantPast) {
+                    result = Verification(scope: scope, date: date)
+                }
             }
-            guard !checkedAt.isEmpty, split || !changedStates.isEmpty else { return [] }
-            // Consider only answers from earlier pages of this batch. A newer
-            // feed response or a confirmed action keeps its own request time.
-            var conflicts = Set<Date>()
-            for (id, entry) in entries where entry.merged && checkedAt.contains(entry.started) {
-                guard split || changedStates.contains(where: { $0 != entry.state }) else { continue }
-                entries[id]?.needsFollowUp = true
-                conflicts.insert(entry.started)
+            return result
+        }
+
+        func shouldCheck(_ entry: Entry, for reason: Verification) -> Bool {
+            guard case .discovery(let state) = reason.scope,
+                  entry.started >= (cutoffs[.all] ?? .distantPast) else { return true }
+            // Prefer a known merged submission over speculative author lookups.
+            return !entries.values.contains { $0.merged && $0.started < reason.date && $0.state != state }
+        }
+
+        /// A fact supersedes only an older fact for the same submission. Other
+        /// IDs can require verification, but never inherit its saved flag.
+        mutating func accept(_ id: String, saved: Bool, started: Date, merged: Bool?,
+                             source: Source = .observation) -> Bool {
+            guard let entry = newerEntry(id, saved: saved, started: started, merged: merged) else { return false }
+            let previous = entries.updateValue(entry, forKey: id)
+            let wasMerged = previous?.merged == true
+            // A follow-up resolves this page without bouncing between two
+            // unrelated topics whose bookmarks legitimately differ.
+            guard source != .followUp, wasMerged || entry.merged else { return false }
+            guard source == .confirmation || wasMerged != entry.merged || previous?.state != entry.state
+            else { return false }
+
+            guard let since = entry.mergedSince else {
+                // A split can affect the other submissions even when this
+                // submission retained its bookmark.
+                return invalidate(.merged, before: started)
             }
-            return conflicts
+            // A verification can contradict earlier merged answers, including
+            // a pull to refresh. It cannot make unrelated standalone rows
+            // checked since its trigger stale again.
+            if case .check(let trigger) = source {
+                let conflict = invalidate(.conflict(entry.state), before: started)
+                return invalidate(.discovery(entry.state), before: min(since, trigger)) || conflict
+            }
+            if !wasMerged && (previous != nil || source == .confirmation) {
+                return invalidate(.all, before: started)
+            }
+            // A later save can affect a standalone row that predates the first
+            // marker, even when the two initially agreed.
+            let scope: Scope = wasMerged ? .merged : .conflict(entry.state)
+            let changed = invalidate(scope, before: started)
+            return invalidate(.discovery(entry.state), before: since) || changed
         }
     }
 }
@@ -251,33 +275,32 @@ private final class BookmarkChecks {
     typealias Pagination = StoryListHTMLParser.BookmarkPagination
     private static let pageLimit = 6
     private static let authorLimit = 2
-    private var tasks: [StoryListPage: Task<Pagination?, Never>] = [:]
-    private var completed: [StoryListPage: Date] = [:]
+    private struct Read {
+        let task: Task<Pagination?, Never>
+        let followUp: Bool
+        var completedRequestStart: Date?
+    }
+    private var pages: [StoryListPage: Read] = [:]
     private var last: Task<Pagination?, Never>?
     private var speculativeAuthors = Set<String>()
     private var foundCandidate = false
-    private var followedUp = false
-    var completedDates: Set<Date> { followedUp ? [] : Set(completed.values) }
-    var hasPending: Bool { tasks.count > completed.count }
+    var hasPending: Bool { pages.values.contains { $0.completedRequestStart == nil } }
 
     func cancel() {
-        for task in tasks.values { task.cancel() }
+        for page in pages.values { page.task.cancel() }
     }
 
-    func retryEarlierPages(checkedAt dates: Set<Date>) -> Bool {
-        guard !dates.isEmpty else { return false }
-        followedUp = true
-        for (page, date) in completed where dates.contains(date) {
-            tasks[page] = nil
-            completed[page] = nil
+    func load(_ page: StoryListPage, using client: BookmarkClient, candidate: String?, after cutoff: Date,
+              receive: @escaping @MainActor (StoryListHTMLParser.Bookmarks, Date, Bool) -> Void) async -> Pagination? {
+        let previous = pages[page]
+        if let previous {
+            guard let started = previous.completedRequestStart, started < cutoff else {
+                return await previous.task.value
+            }
+            guard !previous.followUp else { return nil }
+        } else if pages.count >= Self.pageLimit {
+            return nil
         }
-        return true
-    }
-
-    func load(_ page: StoryListPage, using client: BookmarkClient, candidate: String?,
-              receive: @escaping @MainActor (StoryListHTMLParser.Bookmarks, Date) -> Void) async -> Pagination? {
-        if let task = tasks[page] { return await task.value }
-        guard tasks.count < Self.pageLimit else { return nil }
         // Row tasks resume in arbitrary order. Allow a second author if the
         // first row was unrelated, then leave further guesses to a direct tap.
         if candidate != nil, case .submitted(let author, _) = page, !speculativeAuthors.contains(author) {
@@ -294,15 +317,15 @@ private final class BookmarkChecks {
                 let result = try await client.load(page)
                 try Task.checkCancellation()
                 if let candidate, result.merged.contains(candidate) { self?.foundCandidate = true }
-                receive(result, started)
-                self?.completed[page] = started
+                receive(result, started, previous != nil)
+                self?.pages[page]?.completedRequestStart = started
                 return result.pagination
             } catch {
-                self?.tasks[page] = nil
+                self?.pages[page] = previous
                 return nil
             }
         }
-        tasks[page] = task
+        pages[page] = Read(task: task, followUp: previous != nil)
         last = task
         return await task.value
     }
