@@ -8,7 +8,7 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
     private let pageLoader: LobstersPageLoader
     @Published private(set) var revision = 0
     private(set) var failedPage: Int?
-    var didLoadPage: ((SavedStoriesFetcher, [NewestStory], Date) async -> Void)?
+    var didLoadPage: ((SavedStoriesFetcher, [NewestStory], Date) -> Void)?
 
     private struct Confirmation {
         let enabled: Bool
@@ -79,17 +79,7 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
             }
             hasMorePages = result.hasNext
             failedPage = nil
-            if result.hasNext {
-                await didLoadPage?(self, stories.stories, started)
-            } else {
-                // Publishing the final page removes its footer. Finish its
-                // bookmark verification independently of that appearance's
-                // cancellation, while rejecting superseded content.
-                await Task {
-                    guard isCurrentContentGeneration(generation) else { return }
-                    await didLoadPage?(self, stories.stories, started)
-                }.value
-            }
+            didLoadPage?(self, stories.stories, started)
         } catch {
             guard isCurrentContentGeneration(generation) else { return }
             defer { if loadFailed { failedPage = number } }
