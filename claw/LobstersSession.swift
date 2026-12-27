@@ -461,6 +461,70 @@ final class LobstersSession: ObservableObject {
         savedStates = states
     }
 
+    private struct BookmarkResponse: Decodable { let saved: Bool }
+
+    /// Loading a discussion advances its read marker. Use a list page for the
+    /// account's CSRF token and the same JSON action as the site's save form.
+    func saveFromList(_ story: some GenericStory, desiredState: Bool?) async throws {
+        let shortID = story.short_id
+        try await perform(.storySave(shortID), reloadOnFailure: false) {
+            let generation = try authenticatedGeneration()
+            let api = APIConfiguration.shared
+            guard let username,
+                  let cookie = try credentialStore.loadCookie(for: baseURL),
+                  !cookie.isSecure || baseURL.scheme == "https" else { throw SessionError.signedOut }
+            guard !shortID.isEmpty, shortID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+                throw SessionError.storyPageUnavailable
+            }
+            let listURL: URL
+            if desiredState == nil {
+                guard !story.submitter_user.isEmpty, !story.submitter_user.contains("/") else {
+                    throw SessionError.storyPageUnavailable
+                }
+                let page = UserStoryFetcher.submissionPage(shortID: shortID) ?? 1
+                listURL = api.userStoriesURL(username: story.submitter_user, page: page).deletingPathExtension()
+            } else {
+                // An explicit Save or Unsave still works if the row has moved off the page.
+                listURL = api.hottestWebpageURL()
+            }
+            var request = URLRequest(url: listURL, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue(cookie.requestHeaderValue, forHTTPHeaderField: "Cookie")
+            let list = try await pageLoader.load(request, followRedirects: false)
+            let form = try await StoryListHTMLParser.bookmarkForm(list.html, username: username, shortID: shortID)
+            let desired: Bool
+            if let desiredState {
+                desired = desiredState
+            } else if form.action == api.bookmarkURL(shortID: shortID, saved: true).path {
+                desired = true
+            } else if form.action == api.bookmarkURL(shortID: shortID, saved: false).path {
+                desired = false
+            } else {
+                throw SessionError.storyPageUnavailable
+            }
+            try Task.checkCancellation()
+            guard isCurrentSession(generation), api.isLobstersURL(listURL) else { throw SessionError.signedOut }
+            var post = URLRequest(url: api.bookmarkURL(shortID: shortID, saved: desired))
+            post.httpMethod = "POST"
+            post.setValue(cookie.requestHeaderValue, forHTTPHeaderField: "Cookie")
+            post.setValue(form.token, forHTTPHeaderField: "X-CSRF-Token")
+            post.setValue("application/json", forHTTPHeaderField: "Accept")
+            do {
+                let data = try await pageLoader.data(from: post, followRedirects: false)
+                guard let response = try? JSONDecoder().decode(BookmarkResponse.self, from: data),
+                      response.saved == desired else { throw SessionError.storyActionFailed }
+            } catch where !(error is CancellationError) {
+                guard isCurrentSession(generation) else { throw SessionError.signedOut }
+                // The write may have succeeded even if the response was lost.
+                throw SaveFailure(error: error, desiredState: desired)
+            }
+            guard isCurrentSession(generation) else { throw SessionError.signedOut }
+            // A global content refresh would also reload retained discussions.
+            let confirmation = StoryInteractionConfirmation(enabled: desired, confirmedAt: Date())
+            coordinator.didSave(shortID: shortID, change: confirmation, username: username)
+            UserStoryFetcher.confirmInteraction(.save, shortID: shortID, enabled: desired)
+        }
+    }
+
     /// Apply the displayed state; neutral labels without account state still toggle the webpage.
     func performStoryInteraction(_ interaction: StoryInteraction, desiredState: Bool?,
                                  shortID: String, commentsURL: URL?) async throws -> StoryInteractionConfirmation {

@@ -190,6 +190,10 @@ private struct StoryActions<S: GenericStory, Share: View>: ViewModifier {
             defer { pendingAction = false }
             guard account == session.username else { return }
             do {
+                if interaction == .save, !isHeader {
+                    try await session.saveFromList(story, desiredState: desiredState)
+                    return
+                }
                 let confirmation = try await session.performStoryInteraction(interaction, desiredState: desiredState,
                     shortID: story.short_id, commentsURL: URL(string: story.comments_url))
                 if interaction != .save {

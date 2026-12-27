@@ -32,6 +32,18 @@ struct ParsedStoryList: Sendable {
 }
 
 struct StoryListHTMLParser {
+    static func bookmarkForm(_ html: String, username: String, shortID: String) async throws
+        -> (token: String, action: String?) {
+        try await Task.detached(priority: .userInitiated) {
+            let document = try SwiftSoup.parse(html)
+            guard try document.body()?.attr("data-username") == username,
+                  let token = try document.select("meta[name=csrf-token]").first()?.attr("content"),
+                  !token.isEmpty else { throw LobstersPageLoaderError.invalidResponse }
+            let form = try document.getElementById("story_\(shortID)")?.select("form.saver").first()
+            return (token, try form?.attr("action"))
+        }.value
+    }
+
     static func parse(_ html: String, pageURL: URL) throws -> ParsedStoryList {
         let document = try SwiftSoup.parse(html, pageURL.absoluteString)
         return try parse(document, pageURL: pageURL)

@@ -2834,6 +2834,88 @@ extension WebpageFetcherTests {
 
 extension WebpageFetcherTests {
     @MainActor
+    func testListBookmarksRequireTheCurrentAccountAndConfirmedState() async throws {
+        let base = APIConfiguration.shared.baseURL
+        let store = LobstersCredentialStore(service: "claw.tests.bookmark.\(UUID())", accessGroup: nil)
+        defer { try? store.deleteCookie(for: base) }
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: LobstersCredentialStore.cookieName, .value: "bookmark-test",
+            .domain: base.host!, .path: "/"
+        ]))
+        try store.saveCookie(cookie, for: base, username: "alice")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WebpageURLProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { WebpageURLProtocol.requestHandler = nil; network.invalidateAndCancel() }
+        let loader = LobstersPageLoader(session: network, credentialStore: store,
+            storedCredentialPolicy: .always, throttle: LobstersRequestThrottle(minimumInterval: 0))
+        let coordinator = LobstersSessionCoordinator()
+        let dataStore = WKWebsiteDataStore.nonPersistent()
+        let session = LobstersSession(credentialStore: store, pageLoader: loader,
+            webClient: LobstersWebViewClient(dataStore: dataStore),
+            storyWebClient: LobstersWebViewClient(dataStore: dataStore),
+            avatarLoader: LobstersAvatarLoader(pageLoader: loader),
+            contentRefresher: LobstersContentRefresher(refreshLiveContent: {
+                XCTFail("A bookmark must not reload retained discussions")
+            }), coordinator: coordinator)
+        let source = LobstersSession(coordinator: coordinator)
+        session.setEntitlementAvailable(true)
+        var story = NewestStory.placeholder
+        story.short_id = "lnktgt"
+        story.submitter_user = "test"
+        var username = "bob"
+        var result = #"{"saved":false}"#
+        var posts: [String] = []
+        WebpageURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.host, base.host)
+            let body: String
+            if request.httpMethod == "POST" {
+                posts.append(url.path)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-CSRF-Token"), "test-token")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "\(cookie.name)=bookmark-test")
+                body = result
+            } else {
+                XCTAssertTrue(["", "/", "/~alice", "/~test/stories"].contains(url.path), url.path)
+                body = """
+                <meta name="csrf-token" content="test-token">
+                <body data-username="\(username)">
+                <li id="story_lnktgt"><form class="saver" action="/stories/lnktgt/save"></form></li>
+                </body>
+                """
+            }
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        await coordinator.didAuthenticate(username: "alice", cookie: cookie, source: source)
+        do {
+            try await session.saveFromList(story, desiredState: true)
+            XCTFail("The list belongs to another account")
+        } catch LobstersPageLoaderError.invalidResponse {}
+        XCTAssertTrue(posts.isEmpty)
+        username = "alice"
+        do {
+            try await session.saveFromList(story, desiredState: nil)
+            XCTFail("The response disagrees with the requested save")
+        } catch let failure as LobstersSession.SaveFailure {
+            XCTAssertEqual(failure.desiredState, true)
+        }
+        XCTAssertNil(session.isSaved(story))
+        result = #"{"saved":true}"#
+        try await session.saveFromList(story, desiredState: true)
+        XCTAssertEqual(session.isSaved(story), true)
+        result = "<html>Unexpected page</html>"
+        do {
+            try await session.saveFromList(story, desiredState: false)
+            XCTFail("HTML is not a confirmed unsave")
+        } catch let failure as LobstersSession.SaveFailure {
+            XCTAssertEqual(failure.desiredState, false)
+        }
+        XCTAssertEqual(session.isSaved(story), true)
+        XCTAssertEqual(posts, ["/stories/lnktgt/save", "/stories/lnktgt/save", "/stories/lnktgt/unsave"])
+    }
+
+    @MainActor
     func testMissingBookmarksNeverOpenDiscussionsOrReviveStaleFeedState() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WebpageURLProtocol.self]

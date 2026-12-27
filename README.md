@@ -188,9 +188,10 @@ Tap the bookmark in a discussion or press and hold a story and choose
 
 Saved uses the same list as Lobsters on the web. Tap a story to open its
 discussion, scroll to load more, or pull down to refresh after saving on
-another device. Refreshing Saved leaves unread comments intact. Tag filters
-can hide a bookmark, so Claw may show **Save / Unsave** until it can confirm
-the story’s status. Signing out clears the list from Claw.
+another device. You can save or unsave stories from a list and refresh Saved
+without marking comments as read. Tag filters can hide a bookmark, so Claw may
+show **Save / Unsave** until it can confirm the story’s status. Signing out
+clears the list from Claw.
 
 ### Swipe gestures (iOS 27 and later)
 
@@ -210,9 +211,12 @@ right and reply on the left, with full swipes disabled. Story sharing also offer
 the submitted URL and its archive URL; comments can share or expand/collapse.
 Voting, saving, hiding, and replying require a signed-in supporter account and
 use the current Lobsters webpage controls. Sharing and collapsing work signed out.
-Save and Hide refresh their webpage first so changes from another client are
-respected, including Unsave and Unhide. Votes reuse the loaded page after a completed
-request; a matching cached vote is checked on a fresh page before confirmation.
+List bookmarks use the website's authenticated save action without opening
+the discussion. When a profile row shows **Save / Unsave**, Claw checks the
+current action on the user's submitted stories page before sending it.
+Discussion bookmarks and Hide refresh their webpage first. Votes reuse the
+loaded page after a completed request. Claw checks a matching cached vote on
+a fresh page before confirming it.
 Profile votes with unknown account state read the current state before toggling.
 The app continues to support iOS 26; gesture settings and swipe actions require iOS 27.
 

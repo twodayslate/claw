@@ -839,13 +839,7 @@ class clawUITests: XCTestCase {
         // Save again on the website while the profile is open. Refresh should
         // recover the row even when the list was previously empty.
         _ = try storyActionState(saved: true)
-        for _ in 0..<3 where !row.exists {
-            scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35)).press(forDuration: 0.1,
-                thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.9)))
-            if row.waitForExistence(timeout: 10) { break }
-        }
-        XCTAssertTrue(row.exists)
-        scroll(scrollView, untilHittable: row)
+        refreshSavedStories(in: app, untilVisible: row)
         row.tap()
         let bookmark = app.buttons["story-save-\(storyID)"].firstMatch
         XCTAssertTrue(bookmark.waitForExistence(timeout: 20))
@@ -1014,6 +1008,41 @@ class clawUITests: XCTestCase {
     }
 
     @MainActor
+    func testFeedSaveAndUnsavePreserveUnreadComments() async throws {
+        let id = "lnktgt"
+        let original = try storyActionState(storyID: id)
+        let app = configuredApplication()
+        addTeardownBlock {
+            app.terminate()
+            _ = try self.storyActionState(saved: original.saved, hidden: original.hidden,
+                                          filtered: original.filtered, storyID: id)
+        }
+        _ = try storyActionState(saved: false, hidden: false, filtered: false, storyID: id)
+        app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
+        app.launch()
+        signInToLocalLobstersIfNeeded(app)
+        selectTab("Hottest", in: app)
+        let row = app.staticTexts.matching(identifier: "story-row-\(id)")
+            .matching(NSPredicate(format: "label == %@", "Claw native link target")).firstMatch
+        scrollToStory(row, in: app)
+        let before = try await linkTargetReadTimestamp()
+        for saving in [true, false] {
+            row.press(forDuration: 1.2)
+            let action = app.buttons["story-save-\(id)"].firstMatch
+            waitForLabel(saving ? "Save" : "Unsave", on: action)
+            action.tap()
+            for _ in 0..<40 {
+                if try storyActionState(storyID: id).saved == saving { break }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            XCTAssertEqual(try storyActionState(storyID: id).saved, saving)
+            XCTAssertTrue(row.isHittable)
+            let after = try await linkTargetReadTimestamp()
+            XCTAssertEqual(after, before, "Changing a feed bookmark must not visit the discussion")
+        }
+    }
+
+    @MainActor
     func testSavedRefreshPreservesUnreadCommentsAfterExternalUnsave() async throws {
         let original = try storyActionState(storyID: "lnktgt")
         let replacement = try storyActionState()
@@ -1123,8 +1152,8 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
         let row = app.staticTexts.matching(identifier: "story-row-\(storyID)")
             .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 20))
         scroll(app.scrollViews["user-profile-scroll"].firstMatch, untilHittable: row)
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
         row.press(forDuration: 1.2)
         let action = app.buttons["story-save-\(storyID)"].firstMatch
         waitForLabel("Save / Unsave", on: action)
