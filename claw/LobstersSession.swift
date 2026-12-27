@@ -78,6 +78,7 @@ final class LobstersSession: ObservableObject {
             guard savedStories?.username != account else { return }
             savedStories?.invalidateContent()
             savedStories = account.map { SavedStoriesFetcher(username: $0, pageLoader: pageLoader) }
+            lastCompleteSavedRequest = .distantPast
             savedStates.removeAll()
             savedStories?.didLoadPage = { [weak self] list, page, started in
                 self?.reconcileSavedPage(list, page: page, started: started)
@@ -85,10 +86,10 @@ final class LobstersSession: ObservableObject {
         }
     }
     private var savedStories: SavedStoriesFetcher?
-    // Keep the timestamp even for unknown bookmarks so older rows can't restore stale state.
+    private var lastCompleteSavedRequest = Date.distantPast
     private struct SavedState {
-        let isSaved: Bool?
-        let asOf: Date
+        var isSaved: Bool?
+        let confirmedAt: Date
     }
     @Published private var savedStates: [String: SavedState] = [:]
     @Published private(set) var avatarURL: URL?
@@ -415,17 +416,23 @@ final class LobstersSession: ObservableObject {
     func isSaved(_ story: some GenericStory) -> Bool? {
         guard let savedStories else { return nil }
         let state = story.swipeState
-        if let bookmark = savedStates[story.short_id],
-           state.saved == nil || (state.requestStartedAt ?? .distantPast) <= bookmark.asOf {
+        let bookmark = savedStates[story.short_id]
+        if let bookmark,
+           state.saved == nil || (state.requestStartedAt ?? .distantPast) <= bookmark.confirmedAt {
             return bookmark.isSaved
         }
         // Public feed rows can outlive an account switch while refreshing.
         guard let started = state.requestStartedAt, started >= savedStories.signedInAt else { return nil }
+        // A missing bookmark makes an older positive feed row uncertain, even if
+        // only the feed had seen it. A confirmed removal still agrees with Saved.
+        if state.saved == true, started <= lastCompleteSavedRequest, bookmark?.isSaved != true {
+            return nil
+        }
         return state.saved
     }
 
     fileprivate func confirmSave(shortID: String, change: StoryInteractionConfirmation) {
-        savedStates[shortID] = .init(isSaved: change.enabled, asOf: change.confirmedAt)
+        savedStates[shortID] = .init(isSaved: change.enabled, confirmedAt: change.confirmedAt)
         savedStories?.confirm(shortID: shortID, saved: change.enabled)
     }
 
@@ -434,21 +441,22 @@ final class LobstersSession: ObservableObject {
         // Profile JSON has no account state. Carry newer web saves over to those
         // rows without triggering another reload or treating a partial list as complete.
         var states = savedStates
-        for story in page where (states[story.id]?.asOf ?? .distantPast) <= started {
-            states[story.id] = .init(isSaved: true, asOf: started)
+        for story in page where (states[story.id]?.confirmedAt ?? .distantPast) <= started {
+            states[story.id] = .init(isSaved: true, confirmedAt: started)
         }
         if !list.hasMorePages, list.skippedStoryCount == 0 {
             // Tag filters can hide a bookmark. Fetching its discussion to check
             // would mark comments read, so wait for a normal, newer response.
             let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
             let ids = Set(list.items.map(\.id))
-            // Only reconsider bookmarks known before page one. Use the final request
-            // to invalidate stale feed rows, including those loaded between pages.
-            for (id, bookmark) in savedStates where bookmark.isSaved != false && bookmark.asOf <= firstRequest {
+            // Keep the last confirmation time so a newer feed can still establish
+            // an unsave. The final request covers rows loaded between pages.
+            for (id, bookmark) in savedStates where bookmark.isSaved == true && bookmark.confirmedAt <= firstRequest {
                 if !ids.contains(id) {
-                    states[id] = .init(isSaved: nil, asOf: started)
+                    states[id]?.isSaved = nil
                 }
             }
+            lastCompleteSavedRequest = started
         }
         savedStates = states
     }

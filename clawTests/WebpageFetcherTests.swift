@@ -2798,8 +2798,11 @@ extension WebpageFetcherTests {
         html = savedPage([])
         try await first.reload()
         XCTAssertEqual(session.isSaved(profileRow), false, "An empty list must preserve a confirmed unsave")
-        story.swipeStateRequestStartedAt = now.addingTimeInterval(1)
+        story.swipeStateRequestStartedAt = Date()
         XCTAssertTrue(try XCTUnwrap(session.isSaved(story)), "Newer reads must supersede older confirmations")
+        try await first.reload()
+        XCTAssertNil(session.isSaved(story), "A later removal must invalidate a web save seen only in the feed")
+        XCTAssertEqual(session.isSaved(profileRow), false)
         html = savedPage(["one"])
         try await first.load()
         XCTAssertEqual(first.items.count, 1)
@@ -2850,7 +2853,7 @@ extension WebpageFetcherTests {
             .name: LobstersCredentialStore.cookieName, .value: "local-test",
             .domain: APIConfiguration.shared.baseURL.host!, .path: "/"
         ]))
-        var html = savedPage(["other", "other"])
+        var html = savedPage(["feedonly", "ytdoms"])
         WebpageURLProtocol.requestHandler = { request in
             let url = try XCTUnwrap(request.url)
             XCTAssertFalse(url.path.hasPrefix("/s/"), "A background visit would mark comments read")
@@ -2859,24 +2862,30 @@ extension WebpageFetcherTests {
 
         await coordinator.didAuthenticate(username: "alice", cookie: cookie, source: source)
         let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
-        var row = NewestStory.placeholder
-        row.short_id = "ytdoms"
-        row.user_saved = true
-        row.swipeStateRequestStartedAt = Date()
+        let hottest = HottestFetcher(pageLoader: loader)
+        try await hottest.load()
+        let feedOnly = try XCTUnwrap(hottest.items.first { $0.id == "feedonly" })
+        let row = try XCTUnwrap(hottest.items.first { $0.id == "ytdoms" })
+        XCTAssertEqual(session.isSaved(feedOnly), true)
         coordinator.didSave(shortID: row.id, change: .init(enabled: true, confirmedAt: Date()), username: "alice")
+        html = savedPage(["other", "other"])
         try await saved.load()
         XCTAssertEqual(saved.skippedStoryCount, 1)
         XCTAssertEqual(session.isSaved(row), true, "An incomplete list cannot invalidate a bookmark")
+        XCTAssertEqual(session.isSaved(feedOnly), true)
 
+        html = savedPage(["other"], more: true)
+        try await saved.reload()
+        XCTAssertEqual(session.isSaved(feedOnly), true, "Page one cannot invalidate a feed-only bookmark")
         html = savedPage([])
         try await saved.reload()
         XCTAssertTrue(saved.items.isEmpty)
+        XCTAssertNil(session.isSaved(feedOnly), "Saved must also invalidate bookmarks first seen in Hottest")
         XCTAssertNil(session.isSaved(row), "An old feed row cannot resolve a missing bookmark")
 
         // Removing a tag filter can make the saved story visible in Hottest again.
-        let hottest = HottestFetcher(pageLoader: loader)
         html = savedPage([row.id])
-        try await hottest.load()
+        try await hottest.reload()
         let feedRow = try XCTUnwrap(hottest.items.first)
         XCTAssertEqual(session.isSaved(feedRow), true)
 
@@ -2884,13 +2893,22 @@ extension WebpageFetcherTests {
         html = savedPage([])
         try await saved.reload()
         XCTAssertNil(session.isSaved(feedRow), "A second refresh must invalidate the intervening Hottest row")
+        XCTAssertNil(session.isSaved(feedOnly))
         html = savedPage([row.id]).replacingOccurrences(of: "story saved", with: "story")
         try await hottest.reload()
-        XCTAssertEqual(session.isSaved(try XCTUnwrap(hottest.items.first)), false)
+        let unsaved = try XCTUnwrap(hottest.items.first)
+        XCTAssertEqual(session.isSaved(unsaved), false)
+        html = savedPage([])
+        try await saved.reload()
+        XCTAssertEqual(session.isSaved(unsaved), false, "A missing story must not erase a confirmed removal")
 
         html = savedPage([row.id])
         try await saved.reload()
         XCTAssertEqual(session.isSaved(row), true, "A bookmark reappearing in Saved is confirmed again")
+        XCTAssertEqual(session.isSaved(unsaved), true)
+        html = savedPage([])
+        try await saved.reload()
+        XCTAssertNil(session.isSaved(unsaved), "A removal predating a later save is stale too")
     }
 
     @MainActor
