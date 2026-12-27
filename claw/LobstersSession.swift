@@ -79,7 +79,7 @@ final class LobstersSession: ObservableObject {
             savedStories?.invalidateContent()
             savedStories = account.map { SavedStoriesFetcher(username: $0, pageLoader: pageLoader) }
             lastCompleteSavedRequest = .distantPast
-            lastMergedSave = nil
+            mergedBookmarksChangedAt = nil
             savedStates.removeAll()
             savedStories?.didLoadPage = { [weak self] list, page, started in
                 self?.reconcileSavedPage(list, page: page, started: started)
@@ -94,10 +94,13 @@ final class LobstersSession: ObservableObject {
         var isMerged = false
     }
     @Published private var savedStates: [String: SavedState] = [:]
-    @Published private(set) var lastMergedSave: Date? {
-        didSet { checkedMergedPages.removeAll() }
+    @Published private(set) var mergedBookmarksChangedAt: Date? {
+        didSet {
+            for check in mergedPageChecks.values { check.cancel() }
+            mergedPageChecks.removeAll()
+        }
     }
-    private var checkedMergedPages: Set<StoryListPage> = []
+    private var mergedPageChecks: [StoryListPage: Task<Bool, Never>] = [:]
     @Published private(set) var avatarURL: URL?
     @Published private(set) var avatarImage: UIImage?
     @Published private(set) var activeAction: Action?
@@ -451,7 +454,7 @@ final class LobstersSession: ObservableObject {
         let bookmark = SavedState(isSaved: change.enabled, confirmedAt: change.confirmedAt, isMerged: merged)
         savedStates[shortID] = bookmark
         for id in aliases { savedStates[id] = bookmark }
-        if merged { lastMergedSave = change.confirmedAt }
+        if merged { mergedBookmarksChangedAt = change.confirmedAt }
         savedStories?.confirm(shortID: shortID, saved: change.enabled)
     }
 
@@ -463,10 +466,11 @@ final class LobstersSession: ObservableObject {
         for story in page where (states[story.id]?.confirmedAt ?? .distantPast) <= started {
             states[story.id] = .init(isSaved: true, confirmedAt: started, isMerged: story.isMerged == true)
         }
-        if !list.hasMorePages, list.skippedStoryCount == 0 {
+        let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
+        let complete = !list.hasMorePages && list.skippedStoryCount == 0
+        if complete {
             // Tag filters can hide a bookmark. Fetching its discussion to check
             // would mark comments read, so wait for a normal, newer response.
-            let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
             let ids = Set(list.items.map(\.id))
             // Keep the last confirmation time so a newer feed can still establish
             // an unsave. The final request covers rows loaded between pages.
@@ -478,12 +482,21 @@ final class LobstersSession: ObservableObject {
             lastCompleteSavedRequest = started
         }
         savedStates = states
+        // Saved only lists the headline of each topic. A merged headline may
+        // represent an external save, and a complete list can reveal removals.
+        // Recheck visible submissions without treating a missing ID as unsaved.
+        if (complete || page.contains { $0.isMerged == true }),
+           firstRequest > (mergedBookmarksChangedAt ?? .distantPast) {
+            mergedBookmarksChangedAt = firstRequest
+        }
     }
 
     private struct BookmarkResponse: Decodable { let saved: Bool }
 
     private func loadBookmarks(on page: StoryListPage, username: String, cookie: StoredLobstersCookie) async throws
         -> StoryListHTMLParser.Bookmarks {
+        // Even a background GET of /newest advances the website's Last Read divider.
+        if case .newest = page { throw SessionError.storyPageUnavailable }
         let url = page.url
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue(cookie.requestHeaderValue, forHTTPHeaderField: "Cookie")
@@ -496,62 +509,88 @@ final class LobstersSession: ObservableObject {
     // Lobsters bookmarks a whole topic but doesn't expose the shared topic ID
     // in its lists. A different merged submission may now have stale state.
     private func needsMergedBookmarkCheck(_ row: NewestStory) -> Bool {
-        guard let lastMergedSave else { return false }
+        guard let mergedBookmarksChangedAt else { return false }
         let bookmark = savedStates[row.id]
         return (row.isMerged == true || bookmark?.isMerged == true)
-            && (bookmark?.confirmedAt ?? .distantPast) < lastMergedSave
-            && (row.swipeStateRequestStartedAt ?? .distantPast) < lastMergedSave
+            && (bookmark?.confirmedAt ?? .distantPast) < mergedBookmarksChangedAt
+            && (row.swipeStateRequestStartedAt ?? .distantPast) < mergedBookmarksChangedAt
     }
 
-    /// Recheck only pages with visible, stale merged rows. One read covers
-    /// every such row on that page, without refreshing retained discussions.
+    /// Rows sharing a page wait for the same read before trying a neighboring page.
     func refreshMergedBookmarks(for row: NewestStory) async {
-        guard needsMergedBookmarkCheck(row), let page = row.listPage,
+        guard needsMergedBookmarkCheck(row), let revision = mergedBookmarksChangedAt,
               let username, let generation = try? authenticatedGeneration(),
               let cookie = try? credentialStore.loadCookie(for: baseURL),
-              !cookie.isSecure || baseURL.scheme == "https",
-              checkedMergedPages.insert(page).inserted else { return }
+              !cookie.isSecure || baseURL.scheme == "https" else { return }
+        for page in bookmarkPages(for: row, desiredState: nil) {
+            guard !Task.isCancelled, isCurrentSession(generation), revision == mergedBookmarksChangedAt,
+                  needsMergedBookmarkCheck(row) else { return }
+            let check = mergedPageChecks[page] ?? Task {
+                await checkMergedPage(page, username: username, cookie: cookie,
+                                      generation: generation, revision: revision)
+            }
+            mergedPageChecks[page] = check
+            guard await check.value else { return }
+        }
+    }
+
+    private func checkMergedPage(_ page: StoryListPage, username: String, cookie: StoredLobstersCookie,
+                                 generation: UInt, revision: Date) async -> Bool {
         let started = Date()
         do {
+            try Task.checkCancellation()
             let bookmarks = try await loadBookmarks(on: page, username: username, cookie: cookie)
-            guard isCurrentSession(generation), let lastMergedSave, started >= lastMergedSave else { return }
+            guard isCurrentSession(generation), revision == mergedBookmarksChangedAt else { return false }
             var states = savedStates
             for id in bookmarks.merged {
                 guard let saved = bookmarks.saved[id],
-                      (states[id]?.confirmedAt ?? .distantPast) < lastMergedSave else { continue }
+                      (states[id]?.confirmedAt ?? .distantPast) < revision else { continue }
                 states[id] = .init(isSaved: saved, confirmedAt: started, isMerged: true)
             }
             savedStates = states
+            return true
         } catch {
-            // A failed read doesn't undo a confirmed write. Leave the action
-            // neutral and allow the next appearance to try again.
-            if isCurrentSession(generation), let lastMergedSave, started >= lastMergedSave {
-                checkedMergedPages.remove(page)
+            // Keep the action neutral and allow another appearance to retry.
+            if isCurrentSession(generation), revision == mergedBookmarksChangedAt {
+                mergedPageChecks[page] = nil
             }
+            return false
         }
     }
 
-    /// Profile pages are ordered by submission time. New or hidden stories
-    /// can move a retained row across either boundary of its original page.
+    /// Ranking changes and new submissions can move a retained story across
+    /// either page boundary. Only an exact form can resolve an unknown action.
     private func bookmarkPages(for story: NewestStory, desiredState: Bool?) -> [StoryListPage] {
         let source = story.listPage ?? .hottest(1)
         if desiredState != nil {
-            // A retry only needs a token. For profile JSON, also look for the
-            // merge marker on its HTML counterpart when available.
-            return [story.isMerged == nil && story.user_hidden != true ? source : .hottest(1)]
+            // A known action only needs a token. Profile JSON lacks the merge marker.
+            if case .submitted = source, story.isMerged == nil, story.user_hidden != true { return [source] }
+            return [.hottest(1)]
         }
         var pages: [StoryListPage] = []
         if story.user_hidden == true { pages.append(.hidden) }
-        pages.append(source)
-        if case let .submitted(user, page) = source {
-            pages.append(.submitted(user, page + 1))
-            if page > 1 { pages.append(.submitted(user, page - 1)) }
-            if page > 2 { pages.append(.submitted(user, 1)) }
-            // Another client can hide a story after the profile loaded.
-            if story.user_hidden != true { pages.append(.hidden) }
-        } else if !story.submitter_user.isEmpty, !story.submitter_user.contains("/") {
-            pages.append(.submitted(story.submitter_user, 1))
+        func nearby(_ number: Int, _ page: (Int) -> StoryListPage) {
+            pages.append(page(number))
+            pages.append(page(number + 1))
+            if number > 1 { pages.append(page(number - 1)) }
         }
+        let user = story.submitter_user
+        var authorFallback: StoryListPage? = user.isEmpty || user.contains("/") ? nil : .submitted(user, 1)
+        switch source {
+        case .hottest(let number): nearby(number, StoryListPage.hottest)
+        case .tag(let tags, let number): nearby(number) { .tag(tags, $0) }
+        case .saved(let number): nearby(number, StoryListPage.saved)
+        case .submitted(let author, let number):
+            nearby(number) { .submitted(author, $0) }
+            authorFallback = number > 2 ? .submitted(author, 1) : nil
+        case .newest, .hidden: break
+        }
+        if let authorFallback {
+            pages.append(authorFallback)
+            if case .newest = source { pages.append(.submitted(user, 2)) }
+        }
+        // Another client may have hidden a story after the list loaded.
+        if story.user_hidden != true { pages.append(.hidden) }
         return pages
     }
 
