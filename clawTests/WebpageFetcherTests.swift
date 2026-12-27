@@ -3115,6 +3115,7 @@ extension WebpageFetcherTests {
             let path = request.request.url?.path
             XCTAssertFalse(path?.hasPrefix("/s/") == true, "Pagination must not mark discussions read")
             switch path {
+            case "", "/": request.respond(with: self.savedPage(["ytdoms"]))
             case "/saved": request.respond(with: self.savedPage(["one"], more: true))
             case "/saved/page/2":
                 requested.fulfill()
@@ -3124,6 +3125,13 @@ extension WebpageFetcherTests {
         }
         try await saved.load()
         XCTAssertEqual(session.isSaved(profileRow), true)
+
+        // Hottest loads between pages, then another client removes the bookmark.
+        let hottest = HottestFetcher(pageLoader: loader)
+        try await hottest.load()
+        let feedRow = try XCTUnwrap(hottest.items.first)
+        XCTAssertEqual(session.isSaved(feedRow), true)
+
         let (window, previousKeyWindow) = try hostSavedStories(saved, session: session)
         defer {
             window.isHidden = true
@@ -3138,6 +3146,7 @@ extension WebpageFetcherTests {
         XCTAssertFalse(saved.hasMorePages)
         XCTAssertFalse(saved.isLoadingMore)
         XCTAssertNil(session.isSaved(profileRow))
+        XCTAssertNil(session.isSaved(feedRow), "Finishing Saved must invalidate the intervening Hottest row")
     }
 
     @MainActor
