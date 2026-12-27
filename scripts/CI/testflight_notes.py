@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Collect commit messages since the last confirmed TestFlight upload."""
 
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -54,29 +55,63 @@ def release_commit(run):
     return None
 
 
+def timestamp(value):
+    # GitHub reports UTC. Python 3.9 requires an explicit offset for Z.
+    if not value or not value.endswith("Z"):
+        raise RuntimeError("Missing or invalid Actions timestamp.")
+    return datetime.fromisoformat(value[:-1] + "+00:00")
+
+
 def last_published_commit(api, current_run, head):
     ancestors = set(git("rev-list", head, "--").splitlines())
-    # Unfiltered pagination avoids the API's 1,000-result search limit. Only
-    # the upload step establishes that a push or manual build actually shipped.
+    latest = None
+    commits = set()
+    # A rerun retains its original position in the run list. Check every
+    # page, including earlier attempts of the run now preparing its notes.
     runs = api.items(
         f"actions/workflows/{current_run['workflow_id']}/runs", "workflow_runs"
     )
     for run in runs:
         commit = release_commit(run)
-        if (run["run_number"] >= current_run["run_number"]
-                or commit not in ancestors):
+        same_run = run["id"] == current_run["id"]
+        if not commit or (same_run and current_run["run_attempt"] == 1):
             continue
-        # Inspect all attempts: a failed rerun must not hide an earlier upload.
+        # A completed run last updated before a known upload cannot beat it.
+        # This avoids fetching the individual jobs of the entire history.
+        if (latest and run.get("status") == "completed" and run.get("updated_at")
+                and timestamp(run["updated_at"]) < latest):
+            continue
+        # Log retention can also update old runs. Even a last-day retry
+        # (30 days) plus a full workflow lifetime (35 days) cannot win here.
+        # https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
+        # https://docs.github.com/en/actions/reference/limits
+        if latest and run.get("created_at") and timestamp(run["created_at"]) + timedelta(days=65) < latest:
+            continue
+        if commit not in ancestors:
+            # An older revision can ship again after a descendant. In that
+            # direction the range is empty. Ignore unrelated histories.
+            if subprocess.run(["git", "merge-base", "--is-ancestor", head, commit],
+                              stderr=subprocess.DEVNULL).returncode != 0:
+                continue
         jobs = api.items(f"actions/runs/{run['id']}/jobs", "jobs", filter="all")
         for job in jobs:
-            if job["name"] == PUBLISH_JOB and any(
-                step["name"] == UPLOAD_STEP and step["conclusion"] == "success"
-                for step in job.get("steps", [])
-            ):
-                # Later review submission or cleanup can fail or be canceled
-                # even though TestFlight already has this build and its notes.
-                return commit
-    return None
+            if job["name"] != PUBLISH_JOB:
+                continue
+            if same_run and job["run_attempt"] >= current_run["run_attempt"]:
+                continue
+            for step in job.get("steps", []):
+                if step["name"] != UPLOAD_STEP or step["conclusion"] != "success":
+                    continue
+                # Later steps (including cleanup) may fail or finish out of order.
+                finished = timestamp(step.get("completed_at"))
+                if latest is None or finished > latest:
+                    latest = finished
+                    commits = {commit}
+                elif finished == latest:
+                    commits.add(commit)
+    if len(commits) > 1:
+        raise RuntimeError("Cannot order simultaneous TestFlight uploads of different commits.")
+    return next(iter(commits), None)
 
 
 def commit_notes(base, head):
@@ -137,8 +172,8 @@ def main():
 
     base = last_published_commit(api, current_run, head)
     full_notes = commit_notes(base, head)
-    if base == head:
-        # A manual rebuild can publish a new build number for the same commit.
+    if base and not full_notes and not git("rev-list", "-1", f"{base}..{head}", "--").strip():
+        # Rebuilding the same or an older revision introduces no commits.
         full_notes = "No new commits since the previous TestFlight upload."
     elif not full_notes:
         raise RuntimeError("No commit messages found for the TestFlight release.")

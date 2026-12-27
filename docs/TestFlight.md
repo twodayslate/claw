@@ -58,9 +58,12 @@ the project.
 
 What to Test includes the subjects and descriptions of commits since the last
 confirmed upload on `master`, including merged branches. Pushes and manual runs
-count only when the upload step succeeded. A failed or canceled upload leaves
-its commits for the next build. A manual rebuild of the same commit reports
-no new commits. With no prior upload, the first build uses all available history.
+count only when the upload step succeeded. The most recent upload completion
+time across all attempts determines the previous build. If an older run ships
+again, the next release includes any changes missing from that build. A failed
+or canceled upload leaves its commits for the next build. Rebuilding the same
+or an earlier revision reports no new commits. With no prior upload, the
+first build uses all available history.
 
 The notes include a link to the Actions run when space permits. Above the
 4,000 UTF-16 code unit limit, the workflow lists commit subjects and shortens

@@ -15,14 +15,15 @@ notes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notes)
 
 
-def run(number, sha, **kwargs):
+def run(number, sha, run_attempt=1, **kwargs):
     return dict(id=number, run_number=number, workflow_id=1, head_sha=sha,
+                run_attempt=run_attempt, status="completed",
                 event="push", head_branch=notes.RELEASE_BRANCH, **kwargs)
 
 
-def publish_job(conclusion="success", upload="success"):
-    return {"name": "Publish to TestFlight", "conclusion": conclusion, "steps": [
-        {"name": "Upload app to TestFlight", "conclusion": upload},
+def publish_job(conclusion="success", upload="success", *, completed="2026-12-26T12:00:00Z", attempt=1):
+    return {"name": "Publish to TestFlight", "conclusion": conclusion, "run_attempt": attempt, "steps": [
+        {"name": "Upload app to TestFlight", "conclusion": upload, "completed_at": completed},
         {"name": "Add build to External testing", "conclusion": conclusion},
     ]}
 
@@ -70,6 +71,7 @@ class HistoryTests(unittest.TestCase):
 
     def test_skipped_canceled_and_failed_uploads_do_not_advance_baseline(self):
         runs = [run(number, self.head) for number in range(11, 1, -1)]
+        runs[0]["event"] = "pull_request"
         runs[2]["event"] = "pull_request"
         runs[3]["head_branch"] = "feature"
         runs[4]["event"] = "schedule"
@@ -121,10 +123,65 @@ class HistoryTests(unittest.TestCase):
         # 100 non-publishing runs and 100 jobs from an unsuccessful retry must
         # not conceal the upload in an earlier attempt on each second page.
         runs = [run(number, self.head) for number in range(200, 100, -1)] + [run(9, self.base)]
+        for run_info in runs[:-1]:
+            run_info["event"] = "pull_request"
         api = FakeAPI(runs, {9: [publish_job("failure", "skipped")] * 100 + [publish_job()]})
         self.assertEqual(notes.last_published_commit(api, self.current, self.head), self.base)
         self.assertIn(("actions/workflows/1/runs", {"per_page": 100, "page": 2}), api.calls)
         self.assertIn(("actions/runs/9/jobs", {"per_page": 100, "page": 2, "filter": "all"}), api.calls)
+
+    def test_older_run_retried_last_includes_changes_missing_from_that_upload(self):
+        current = self.commit("Final change")
+        older = run(8, self.base, run_attempt=3)
+        newer = run(9, self.head)
+        # Run 9's cleanup finished last, but run 8 uploaded more recently.
+        newer["updated_at"] = "2026-12-26T16:00:00Z"
+        older["updated_at"] = "2026-12-26T15:00:00Z"
+        jobs = {9: [publish_job(completed="2026-12-26T13:00:00Z")],
+                8: [publish_job(completed="2026-12-26T12:00:00Z"),
+                    publish_job("failure", completed="2026-12-26T14:00:00Z", attempt=2),
+                    publish_job("failure", "failure", attempt=3)]}
+        api = FakeAPI([newer, older], jobs)
+        base = notes.last_published_commit(api, run(10, current), current)
+        self.assertEqual(base, self.base)
+        full = notes.commit_notes(base, current)
+        self.assertIn("Canceled build", full)
+        self.assertIn("Final change", full)
+
+    def test_current_run_retry_counts_only_prior_attempts(self):
+        current = run(10, self.head, run_attempt=2)
+        api = FakeAPI([current, run(9, self.base)], {
+            10: [publish_job(attempt=2), publish_job(attempt=1)],
+            9: [publish_job(completed="2026-12-26T11:00:00Z")],
+        })
+        self.assertEqual(notes.last_published_commit(api, current, self.head), self.head)
+        api.jobs[10] = [publish_job(attempt=2), publish_job("failure", "failure", attempt=1)]
+        self.assertEqual(notes.last_published_commit(api, current, self.head), self.base)
+
+    def test_republishing_older_revision_does_not_repeat_already_shipped_messages(self):
+        api = FakeAPI([run(11, self.head)], {11: [publish_job()]})
+        base = notes.last_published_commit(api, run(9, self.base, run_attempt=2), self.base)
+        self.assertEqual(base, self.head)
+        self.assertEqual(notes.commit_notes(base, self.base), "")
+
+    def test_retry_on_later_page_wins_and_stale_runs_need_no_job_lookups(self):
+        runs = [run(150, self.head)] + [run(n, self.head) for n in range(149, 50, -1)]
+        for old in runs[1:]:
+            old["updated_at"] = "2026-12-26T10:00:00Z"
+        # A recent metadata change cannot revive an expired workflow.
+        runs[1].update(created_at="2026-09-01T00:00:00Z", updated_at="2026-12-26T19:00:00Z")
+        runs.append(run(50, self.base, run_attempt=2, created_at="2026-12-10T10:00:00Z"))
+        api = FakeAPI(runs, {150: [publish_job()], 50: [publish_job(completed="2026-12-26T17:00:00Z")]})
+        self.assertEqual(notes.last_published_commit(api, run(151, self.head), self.head), self.base)
+        self.assertEqual(sum(path.endswith("/jobs") for path, _ in api.calls), 2)
+
+    def test_missing_or_ambiguous_upload_time_stops_publication(self):
+        api = FakeAPI([run(9, self.base)], {9: [publish_job(completed=None)]})
+        with self.assertRaisesRegex(RuntimeError, "timestamp"):
+            notes.last_published_commit(api, self.current, self.head)
+        api = FakeAPI([run(9, self.base), run(8, self.head)], {8: [publish_job()], 9: [publish_job()]})
+        with self.assertRaisesRegex(RuntimeError, "simultaneous"):
+            notes.last_published_commit(api, self.current, self.head)
 
     def test_unrelated_successful_job_is_not_a_release(self):
         unrelated = publish_job()
