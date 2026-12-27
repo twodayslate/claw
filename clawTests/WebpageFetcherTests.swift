@@ -2874,6 +2874,148 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testInterruptedListBookmarkKeepsResolvedActionForRetry() async throws {
+        try await withBookmarkSession { session, _ in
+            var row = NewestStory.placeholder
+            row.short_id = "item"
+            row.listPage = .submitted("test", 1)
+            var saved = false
+            var posts: [String] = []
+            var interruptLookup = true
+            var interruptPost = false
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                let body: String
+                if request.httpMethod == "POST" {
+                    posts.append(url.path)
+                    saved = url.lastPathComponent == "save"
+                    // The server commits the first attempt but we lose its response.
+                    if interruptPost { throw URLError(.cancelled) }
+                    body = #"{"saved":\#(saved)}"#
+                } else {
+                    XCTAssertEqual(url.path, "/~test/stories")
+                    if interruptLookup { throw URLError(.cancelled) }
+                    body = """
+                    <meta name="csrf-token" content="token"><body data-username="alice">
+                    <li id="story_item"><form class="saver" action="/stories/item/\(saved ? "unsave" : "save")"></form></li></body>
+                    """
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+            do {
+                try await session.saveFromList(row, desiredState: nil)
+                XCTFail("An interrupted lookup should offer a retry")
+            } catch LobstersSession.SessionError.storyActionFailed {}
+            XCTAssertTrue(posts.isEmpty)
+            interruptLookup = false
+            for desired in [true, false] {
+                interruptPost = true
+                let previous = session.isSaved(row)
+                do {
+                    try await session.saveFromList(row, desiredState: nil)
+                    XCTFail("Wait for the user to retry an unconfirmed action")
+                } catch let failure as LobstersSession.SaveFailure {
+                    XCTAssertFalse(Task.isCancelled)
+                    XCTAssertEqual(session.isSaved(row), previous)
+                    XCTAssertEqual(saved, desired)
+                    XCTAssertEqual(failure.desiredState, desired)
+                    interruptPost = false
+                    try await session.saveFromList(row, desiredState: failure.desiredState)
+                }
+                XCTAssertEqual(saved, desired)
+                XCTAssertEqual(session.isSaved(row), desired)
+            }
+            XCTAssertEqual(posts, ["/stories/item/save", "/stories/item/save",
+                                   "/stories/item/unsave", "/stories/item/unsave"])
+        }
+    }
+
+    @MainActor
+    func testCancellingListBookmarkTaskDoesNotOfferRetry() async throws {
+        try await withBookmarkSession { session, _ in
+            let row = NewestStory.placeholder
+            let task = Task { try await session.saveFromList(row, desiredState: true) }
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                if request.httpMethod == "POST" {
+                    task.cancel()
+                    throw URLError(.cancelled)
+                }
+                let html = #"<meta name="csrf-token" content="token"><body data-username="alice"></body>"#
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(html.utf8))
+            }
+            do {
+                try await task.value
+                XCTFail("The caller cancelled the save")
+            } catch is CancellationError {}
+            XCTAssertTrue(task.isCancelled)
+            XCTAssertNil(session.isSaved(row))
+        }
+    }
+
+    @MainActor
+    func testRetainedHeadlineDiscoversMergeAfterFeedLoaded() async throws {
+        try await withBookmarkSession { session, _ in
+            var headline = NewestStory.placeholder
+            headline.short_id = "lead"
+            headline.listPage = .hottest(1)
+            headline.isMerged = false
+            headline.user_saved = false
+            headline.swipeStateRequestStartedAt = Date()
+            var other = headline
+            other.short_id = "other"
+            var sub = headline
+            sub.short_id = "sub"
+            sub.isMerged = true
+            sub.listPage = .newest(1)
+            var saved = false
+            var paths: [String] = []
+            WebpageURLProtocol.requestHandler = { request in
+                let url = try XCTUnwrap(request.url)
+                let path = url.path == "/" ? "" : url.path
+                paths.append(path)
+                let body: String
+                switch path {
+                case "", "/page/2":
+                    let id = path.isEmpty ? "lead" : "older"
+                    body = """
+                    <meta name="csrf-token" content="token"><body data-username="alice">
+                    <li id="story_\(id)"><span class="merge">2</span>
+                    <form class="saver" action="/stories/\(id)/\(saved ? "unsave" : "save")"></form></li>
+                    <li id="story_other"><form class="saver" action="/stories/other/save"></form></li></body>
+                    """
+                case "/stories/sub/save", "/stories/sub/unsave":
+                    XCTAssertEqual(request.httpMethod, "POST")
+                    saved = path.hasSuffix("/save")
+                    body = #"{"saved":\#(saved)}"#
+                default:
+                    XCTFail("Do not open discussions, visit Newest or search unrelated profiles: \(url)")
+                    throw URLError(.badURL)
+                }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+            var older = headline
+            older.short_id = "older"
+            older.listPage = .hottest(2)
+            XCTAssertEqual(session.isSaved(headline), false)
+            for desired in [true, false] {
+                paths.removeAll()
+                try await session.saveFromList(sub, desiredState: desired)
+                XCTAssertNil(session.isSaved(headline), "Do not offer an old action for a newly discovered merge")
+                XCTAssertEqual(session.isSaved(other), false)
+                await session.refreshMergedBookmarks(for: other)
+                await session.refreshMergedBookmarks(for: headline)
+                await session.refreshMergedBookmarks(for: older)
+                await session.refreshMergedBookmarks(for: older)
+                XCTAssertEqual(session.isSaved(headline), desired)
+                XCTAssertEqual(session.isSaved(older), desired)
+                XCTAssertEqual(session.isSaved(other), false)
+                XCTAssertEqual(paths, ["", "/stories/sub/\(desired ? "save" : "unsave")", "", "/page/2"])
+            }
+        }
+    }
+
+    @MainActor
     func testListBookmarksRequireTheCurrentAccountAndConfirmedState() async throws {
         try await withBookmarkSession { session, _ in
             let base = APIConfiguration.shared.baseURL
@@ -2980,6 +3122,8 @@ extension WebpageFetcherTests {
                 (.submitted("test", 2), nil, "unsave", [second, third, first]),
                 (.submitted("test", 2), true, "save", ["/hidden"]),
                 (.submitted("test", 1), nil, "unsave", [first, second, "/hidden"]),
+                (.submitted("test", 1), nil, "save", [first, second, "/hidden", "/hidden/page/2"]),
+                (.submitted("test", 2), true, "unsave", ["/hidden", "/hidden/page/2", "/hidden/page/3"]),
                 (.hottest(1), nil, "save", ["", "/page/2"]),
                 (.hottest(2), nil, "unsave", ["/page/2", "/page/3", ""]),
                 (.tag(["ios"], 2), nil, "save", ["/t/ios/page/2", "/t/ios/page/3", "/t/ios"]),
@@ -3012,8 +3156,12 @@ extension WebpageFetcherTests {
                         let filtered = scenario.page == .newest(1)
                         let timestamp = scenario.lookups.contains(third) ? "1700000000" : "1500000000"
                         let byline = filtered ? #"<span class="byline"><time data-at-unix="\#(timestamp)"></time></span>"# : ""
-                        let next = path == first || (path == second && (filtered || scenario.lookups.contains(third)))
+                        var next = path == first || (path == second && (filtered || scenario.lookups.contains(third)))
                             ? #"<a rel="next" href="/unused">Next</a>"# : ""
+                        if path.hasPrefix("/hidden") {
+                            let number = path == "/hidden" ? 1 : Int(url.lastPathComponent)!
+                            next = #"<a rel="next" href="/hidden/page/\#(number + 1)">Next</a>"#
+                        }
                         body = """
                         <meta name="csrf-token" content="\(found ? "matching-token" : "other-token")">
                         <body data-username="alice">

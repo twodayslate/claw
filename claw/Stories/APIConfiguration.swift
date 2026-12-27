@@ -144,8 +144,8 @@ final class APIConfiguration: Sendable {
         url(path: page <= 1 ? "/saved" : "/saved/page/\(page)")
     }
 
-    func hiddenWebpageURL() -> URL {
-        url(path: "/hidden")
+    func hiddenWebpageURL(page: Int = 1) -> URL {
+        url(path: page <= 1 ? "/hidden" : "/hidden/page/\(page)")
     }
 
     func bookmarkURL(shortID: String, saved: Bool) -> URL {

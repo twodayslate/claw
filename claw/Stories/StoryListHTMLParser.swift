@@ -36,7 +36,7 @@ struct ParsedStoryList: Sendable {
 
 struct StoryListHTMLParser {
     struct BookmarkPagination: Sendable {
-        let hasNext: Bool
+        let nextPath: String?
         let lastSubmittedAt: Date?
     }
 
@@ -55,8 +55,9 @@ struct StoryListHTMLParser {
                   !token.isEmpty else { throw LobstersPageLoaderError.invalidResponse }
             let rows = try document.select("li[id^=story_]").array()
             let timestamp = try rows.last?.select(".byline time").first()?.attr("data-at-unix")
+            let next = try document.select("a[rel=next]").first()?.attr("href")
             let pagination = BookmarkPagination(
-                hasNext: try !document.select("a[rel=next]").isEmpty(),
+                nextPath: next.flatMap { URL(string: $0)?.path },
                 lastSubmittedAt: timestamp.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
             )
             var result = Bookmarks(token: token, pagination: pagination)

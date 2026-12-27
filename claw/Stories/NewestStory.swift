@@ -14,7 +14,7 @@ enum StoryListPage: Codable, Hashable, Sendable {
     case newest(Int)
     case tag([String], Int)
     case saved(Int)
-    case hidden
+    case hidden(Int)
     case submitted(String, Int)
 
     var url: URL {
@@ -24,7 +24,7 @@ enum StoryListPage: Codable, Hashable, Sendable {
         case .newest(let page): return api.newestWebpageURL(page: page)
         case .tag(let tags, let page): return api.tagStoryWebpageURL(tags: tags, page: page)
         case .saved(let page): return api.savedWebpageURL(page: page)
-        case .hidden: return api.hiddenWebpageURL()
+        case .hidden(let page): return api.hiddenWebpageURL(page: page)
         case .submitted(let username, let page):
             return api.userStoriesURL(username: username, page: page).deletingPathExtension()
         }
