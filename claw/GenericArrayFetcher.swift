@@ -137,9 +137,10 @@ extension GenericArrayFetcher where T == NewestStory {
         }
     }
 
-    func loadNextStoryPage(after story: NewestStory?, using loader: LobstersPageLoader,
-                           urlForPage: (Int) -> URL, onAppend: () -> Void = {}) async throws {
-        guard let story, items.last?.id == story.id, hasMorePages, !isLoading else { return }
+    /// Reserves pagination for this appearance. The caller clears isLoadingMore
+    /// when its request finishes, provided this generation is still current.
+    func beginStoryPagination(after story: NewestStory?) async throws -> UInt? {
+        guard let story, items.last?.id == story.id, hasMorePages, !isLoading else { return nil }
         let generation = captureContentGeneration()
         if isLoadingMore {
             // A returning last row can overlap its previous task's cancellation.
@@ -150,11 +151,17 @@ extension GenericArrayFetcher where T == NewestStory {
             }
             try Task.checkCancellation()
             guard isCurrentContentGeneration(generation), paginationWasCancelled,
-                  !isLoading, hasMorePages, page == requestedPage, items.last?.id == story.id else { return }
+                  !isLoading, hasMorePages, page == requestedPage, items.last?.id == story.id else { return nil }
         }
 
         paginationWasCancelled = false
         isLoadingMore = true
+        return generation
+    }
+
+    func loadNextStoryPage(after story: NewestStory?, using loader: LobstersPageLoader,
+                           urlForPage: (Int) -> URL, onAppend: () -> Void = {}) async throws {
+        guard let generation = try await beginStoryPagination(after: story) else { return }
         defer {
             if isCurrentContentGeneration(generation) { isLoadingMore = false }
         }

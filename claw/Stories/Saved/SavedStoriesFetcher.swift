@@ -30,13 +30,14 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
     }
 
     override func more(_ story: NewestStory? = nil) async throws {
-        guard let story, story.id == items.last?.id, hasLoadedContent, hasMorePages,
-              !isLoading, !isLoadingMore else { return }
-        try await fetch(page)
+        guard hasLoadedContent,
+              let generation = try await beginStoryPagination(after: story) else { return }
+        try await fetch(page, generation: generation)
     }
 
-    private func fetch(_ number: Int) async throws {
-        let generation = captureContentGeneration()
+    private func fetch(_ number: Int, generation: UInt? = nil) async throws {
+        let generation = generation ?? captureContentGeneration()
+        guard isCurrentContentGeneration(generation) else { return }
         hasAttemptedLoad = true
         isLoading = number == 1
         isLoadingMore = number > 1
