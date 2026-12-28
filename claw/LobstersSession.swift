@@ -496,7 +496,7 @@ final class LobstersSession: ObservableObject {
             guard isCurrentSession(generation) else { throw SessionError.signedOut }
             let confirmation = StoryInteractionConfirmation(enabled: desired, confirmedAt: Date())
             if interaction == .save {
-                bookmarks?.confirm(shortID, saved: desired, membership: membership)
+                bookmarks?.confirm(shortID, saved: desired, membership: membership, membershipObservedAt: started)
                 contentRefresher.invalidate()
             } else {
                 try await confirmStoryInteraction(interaction, shortID: shortID, enabled: desired,

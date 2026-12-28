@@ -212,10 +212,12 @@ the submitted URL and its archive URL; comments can share or expand/collapse.
 Voting, saving, hiding, and replying require a signed-in supporter account and
 use the current Lobsters webpage controls. Sharing and collapsing work signed out.
 List bookmarks use the website's authenticated save action without opening
-the discussion. When a row shows **Save / Unsave**, Claw checks the current
-action and looks on neighboring pages if the story moved. For Newest, Claw
-checks the submitter's stories so the website's Last Read divider stays put.
+the discussion. If a story moves in a ranked list, Claw looks on neighboring
+pages. A missing row alone leaves unrelated bookmarks unchanged. For Newest,
+Claw checks the submitter's stories so the website's Last Read divider stays put.
 Lobsters shares a bookmark across submissions in a merged discussion.
+Claw tracks the bookmark and the merge marker separately so a delayed feed
+can report a merge without undoing a confirmed save.
 Claw checks each submission separately because a moderator can replace a
 submission without changing the count. When two submissions consistently
 return different bookmark states, Claw keeps both answers until it sees a

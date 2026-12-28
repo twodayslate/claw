@@ -255,7 +255,8 @@ extension WebpageFetcherTests {
     @MainActor
     func testRetainedHeadlineFollowsMergeToNeighboringPage() async throws {
         try await withBookmarkSession { session, _ in
-            let lead = bookmarkRow("lead", .hottest(1))
+            var lead = bookmarkRow("lead", .hottest(1))
+            lead.swipeStateRequestStartedAt = try XCTUnwrap(session.bookmarks?.savedStories.signedInAt)
             let other = bookmarkRow("other", .hottest(1))
             let sub = bookmarkRow("sub", .newest(1), merged: true)
             let site = BookmarkSite { path, saved in
@@ -625,6 +626,114 @@ extension WebpageFetcherTests {
             XCTAssertEqual(session.isSaved(lead), true)
             XCTAssertEqual(session.isSaved(other), false)
             XCTAssertEqual(session.isSaved(sub), false, "The POST did not reconfirm the old merge marker")
+        }
+    }
+
+    @MainActor
+    func testNewerMergeMarkerSurvivesAConcurrentListSaveInEitherOrder() async throws {
+        for deliverAfterSave in [false, true] {
+            try await withBookmarkSession(pendingRequests: true) { session, _ in
+                let lead = bookmarkRow("lead", .hottest(1))
+                let sub = bookmarkRow("sub", .newest(1))
+                for row in [lead, sub] { await session.refreshBookmark(for: row) }
+                let posting = expectation(description: "Read the standalone form")
+                var pending: PendingWebpageURLProtocol?
+                PendingWebpageURLProtocol.onLoad = { request in
+                    if request.request.httpMethod == "POST" {
+                        pending = request
+                        posting.fulfill()
+                    } else {
+                        request.respond(with: bookmarkPage(form("lead")))
+                    }
+                }
+                let save = Task { try await session.saveFromList(lead, desiredState: true) }
+                await fulfillment(of: [posting], timeout: 5)
+                let merged = bookmarkRow("lead", .hottest(1), merged: true)
+                if !deliverAfterSave { await session.refreshBookmark(for: merged) }
+                try XCTUnwrap(pending).respond(with: #"{"saved":true}"#)
+                try await save.value
+                if deliverAfterSave { await session.refreshBookmark(for: merged) }
+
+                XCTAssertEqual(session.isSaved(merged), true, "The POST supplies the bookmark")
+                XCTAssertNil(session.isSaved(sub), "The intervening feed supplies the merge")
+                PendingWebpageURLProtocol.onLoad = { request in
+                    XCTAssertEqual(request.request.url?.path, "/~test/stories")
+                    request.respond(with: bookmarkPage(form("sub", saved: true, merged: true, count: nil)))
+                }
+                await session.refreshBookmark(for: sub)
+                XCTAssertEqual(session.isSaved(sub), true)
+            }
+        }
+    }
+
+    @MainActor
+    func testDiscussionConfirmationKeepsMergeObservedAfterFormLoad() {
+        let store = BookmarkStore(username: "alice", pageLoader: .shared)
+        let sub = bookmarkRow("sub", .newest(1))
+        store.observe(sub)
+        let formStarted = Date()
+        let lead = bookmarkRow("lead", .hottest(1), merged: true)
+        store.observe(lead)
+        store.confirm(lead.id, saved: true, membership: .standalone, membershipObservedAt: formStarted)
+        XCTAssertEqual(store.state(for: lead), .saved)
+        XCTAssertEqual(store.state(for: sub), .unknown)
+        XCTAssertTrue(store.needsRefresh(sub))
+    }
+
+    @MainActor
+    func testLateSplitKeepsConfirmedBookmarkAndUsesActualSplitTime() {
+        let store = BookmarkStore(username: "alice", pageLoader: .shared)
+        let lead = bookmarkRow("lead", .hottest(1), merged: true)
+        store.observe(lead)
+        let form = BookmarkClient.Snapshot(started: Date(), byID: [
+            lead.id: .init(saved: false, membership: .merged(count: 2))
+        ])
+        let detached = bookmarkRow("lead", .hottest(1))
+        let later = bookmarkRow("later", .newest(1), merged: true)
+        store.observe(later)
+        store.confirm(lead.id, saved: true, snapshots: [form])
+        store.observe(detached)
+        store.observe(lead)
+        XCTAssertEqual(store.state(for: lead), .saved)
+        XCTAssertEqual(store.state(for: later), .unsaved)
+    }
+
+    @MainActor
+    func testExplicitSaveFollowsMovedStoryWithoutInvalidatingOtherAuthors() async throws {
+        try await withBookmarkSession { session, _ in
+            let lead = bookmarkRow("lead", .hottest(1))
+            let others = unrelatedNewestRows()
+            for row in [lead] + others { await session.refreshBookmark(for: row) }
+            let site = BookmarkSite { path, _ in
+                switch path {
+                case "": return form("replacement")
+                case "/page/2": return form("lead")
+                default: throw URLError(.badURL)
+                }
+            }
+            try await session.saveFromList(lead, desiredState: true)
+            XCTAssertEqual(session.isSaved(lead), true)
+            XCTAssertTrue(others.allSatisfy { session.isSaved($0) == false })
+            for row in others { await session.refreshBookmark(for: row) }
+            XCTAssertEqual(site.paths, ["", "/page/2", "/stories/lead/save"])
+        }
+    }
+
+    @MainActor
+    func testMissingFormDoesNotInventAMergeOrPreventAnExplicitSave() async throws {
+        for source in [StoryListPage.newest(1), .hottest(1)] {
+            try await withBookmarkSession { session, _ in
+                let item = bookmarkRow("item", source)
+                let others = unrelatedNewestRows()
+                for row in [item] + others { await session.refreshBookmark(for: row) }
+                let site = BookmarkSite { _, _ in form("other") }
+                try await session.saveFromList(item, desiredState: true)
+                XCTAssertTrue(site.saved)
+                XCTAssertEqual(session.isSaved(item), true)
+                XCTAssertTrue(others.allSatisfy { session.isSaved($0) == false })
+                let pages = source == .newest(1) ? ["/~test/stories"] : ["", "/page/2"]
+                XCTAssertEqual(site.paths, pages + ["/stories/item/save"])
+            }
         }
     }
 

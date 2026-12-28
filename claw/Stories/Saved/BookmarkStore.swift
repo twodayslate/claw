@@ -84,21 +84,26 @@ final class BookmarkStore {
         }
         let result = try await client.save(story, desiredState: desiredState)
         try client.checkSession()
-        confirm(story.short_id, saved: result.saved, snapshots: result.snapshots)
+        // A ranked page can omit a secondary submission. Keep any actual
+        // marker from the selected row at the time the feed observed it.
+        let rowDate = story.swipeState.requestStartedAt.flatMap { $0 >= savedStories.signedInAt ? $0 : nil }
+        confirm(story.short_id, saved: result.saved, membership: rowDate == nil ? nil : story.membership,
+                membershipObservedAt: rowDate, snapshots: result.snapshots)
     }
 
     func confirm(_ id: String, saved: Bool, membership: TopicMembership? = nil,
-                 snapshots: [BookmarkClient.Snapshot] = []) {
+                 membershipObservedAt: Date? = nil, snapshots: [BookmarkClient.Snapshot] = []) {
         var changed = false
         for snapshot in snapshots {
             if records.accept(snapshot) { changed = true }
         }
-        // The POST confirms only the flag. The form dates the membership
-        // evidence, and an absent form cannot rule out a merge.
-        let form = snapshots.last
-        let marker = form?.byID[id]?.membership ?? membership ?? .merged(count: nil)
-        changed = records.accept(id, saved: saved, started: Date(), membership: marker,
-                                 membershipObservedAt: form?.started) || changed
+        // The POST only confirms the flag. The list snapshots above or the
+        // WebKit document supply independently dated membership observations.
+        let now = Date()
+        let formStarted = snapshots.last?.started ?? membershipObservedAt ?? now
+        changed = records.accept(id, saved: saved, started: now, membership: membership,
+                                 membershipObservedAt: membershipObservedAt, formStarted: formStarted) || changed
+        if let form = snapshots.last { records.checkForExpansion(of: id, on: form) }
         if changed { restartChecks() }
         savedStories.confirm(shortID: id, saved: saved)
     }
@@ -160,19 +165,32 @@ final class BookmarkStore {
     private struct BookmarkObservation {
         let started: Date
         let checkedFor: Verification?
+        let formStarted: Date?
+    }
+
+    private struct MembershipObservation {
+        let value: TopicMembership
+        let started: Date
+        var since: Date
     }
 
     private struct Entry {
         let id: String
         var state: State
         let observation: BookmarkObservation
-        let membership: TopicMembership
-        let membershipObservedAt: Date
-        var membershipSince: Date
+        var membership: MembershipObservation?
         let change: BookmarkObservation
         let previousMatch: BookmarkObservation?
         var started: Date { observation.started }
-        var merged: Bool { membership.isMerged }
+        var merged: Bool { membership?.value.isMerged == true }
+
+        // Missing from the token page is not a merge marker. Such a write
+        // can conflict with a known merge, never with another standalone row.
+        var possibleMerge: Bool {
+            if merged { return true }
+            guard let form = observation.formStarted else { return false }
+            return (membership?.started ?? .distantPast) < form
+        }
 
         /// A single disagreement can be a reversal. Once both submissions
         /// independently repeat their answers since the last change, further
@@ -197,34 +215,62 @@ final class BookmarkStore {
     /// its request finished. A completed Saved list alone covers the account.
     private struct Records {
         private(set) var entries: [String: Entry] = [:]
-        private var mergedIDs = Set<String>()
+        private var candidateIDs = Set<String>()
         private var membershipChanges: [String: (former: Entry, date: Date)] = [:]
         private var completedList: (ids: Set<String>, started: Date)?
 
-        func newerEntry(_ id: String, saved: Bool, started: Date, membership: TopicMembership?,
-                        membershipObservedAt: Date? = nil, checkedFor: Verification? = nil) -> Entry? {
-            let previous = entries[id]
-            guard started > (previous?.started ?? .distantPast) else { return nil }
-            let observed = membershipObservedAt ?? started
-            // A foreground refresh can finish while a POST is in flight.
-            let newer = previous.flatMap { $0.started > observed ? $0 : nil }
-            let marker = newer?.membership ?? membership
-            var current = marker ?? previous?.membership ?? .standalone
-            if current == .merged(count: nil), let previous, previous.merged {
-                current = previous.membership
+        /// A secondary carries no count. A new or changed headline on the
+        /// token page can reveal an expansion even when that page lists only
+        /// the headline. Absence alone cannot establish a merge.
+        mutating func checkForExpansion(of id: String, on page: BookmarkClient.Snapshot) {
+            guard let marker = entries[id]?.membership, marker.value == .merged(count: nil),
+                  marker.started < page.started else { return }
+            for peer in page.byID.keys {
+                guard let headline = entries[peer]?.membership, case .merged(.some) = headline.value,
+                      headline.since == page.started else { continue }
+                entries[id]?.membership?.since = page.started
+                return
             }
+        }
+
+        func newerEntry(_ id: String, saved: Bool, started: Date, membership: TopicMembership?,
+                        membershipObservedAt: Date? = nil, formStarted: Date? = nil,
+                        checkedFor: Verification? = nil) -> Entry? {
+            let previous = entries[id]
+            let observed = membershipObservedAt ?? started
+            let newFlag = started > (previous?.started ?? .distantPast)
+            let newMarker = membership != nil && observed > (previous?.membership?.started ?? .distantPast)
+            guard newFlag || newMarker else { return nil }
+
+            var topic = previous?.membership
+            if newMarker, let membership {
+                // An unnumbered secondary does not replace a known count.
+                let value = membership == .merged(count: nil) && previous?.merged == true
+                    ? topic?.value ?? membership : membership
+                let since = topic.flatMap { $0.value == value ? $0.since : nil } ?? observed
+                topic = MembershipObservation(value: value, started: observed, since: since)
+            }
+
+            // A delayed feed can be newer than the form and older than the
+            // confirmation. Only its marker wins. It is not another flag read.
+            if !newFlag, let previous {
+                let same = previous.membership?.value == topic?.value
+                return Entry(id: id, state: previous.state, observation: previous.observation, membership: topic,
+                             change: same ? previous.change : previous.observation,
+                             previousMatch: same ? previous.previousMatch : nil)
+            }
+
             var state = State(saved)
             if saved, let list = completedList, started <= list.started, !list.ids.contains(id) {
                 state = .unknown
             }
-            let sameMembership = previous.flatMap { $0.membership == current ? $0 : nil }
-            let match = sameMembership.flatMap { $0.state == state ? $0 : nil }
-            // An unnumbered secondary cannot date a change in the topic's size.
-            let since = marker == .merged(count: nil) && match == nil
-                ? newer?.started ?? observed : sameMembership?.membershipSince ?? observed
-            let observation = BookmarkObservation(started: started, checkedFor: checkedFor ?? match?.observation.checkedFor)
-            return Entry(id: id, state: state, observation: observation, membership: current,
-                         membershipObservedAt: newer?.started ?? observed, membershipSince: since,
+            let match = previous.flatMap { $0.state == state && $0.membership?.value == topic?.value ? $0 : nil }
+            if newMarker, membership == .merged(count: nil), match == nil {
+                topic?.since = observed
+            }
+            let observation = BookmarkObservation(started: started, checkedFor: checkedFor ?? match?.observation.checkedFor,
+                                                  formStarted: formStarted)
+            return Entry(id: id, state: state, observation: observation, membership: topic,
                          change: match?.change ?? observation, previousMatch: match?.observation)
         }
 
@@ -251,16 +297,16 @@ final class BookmarkStore {
                     if !entry.isIndependent(of: change.former) { consider(id, change.date) }
                 }
             }
-            for id in mergedIDs where id != entry.id {
+            for id in candidateIDs where id != entry.id {
                 guard let other = entries[id], other.state != .unknown, other.state != entry.state else { continue }
-                if entry.merged {
+                if entry.merged || (entry.possibleMerge && other.merged) {
                     if !entry.isIndependent(of: other) { consider(id, other.started) }
-                } else {
+                } else if other.merged, let marker = other.membership {
                     // Keep standalone answers from the triggering page and
                     // from other pages checked for that same discovery.
                     if let cause = other.observation.checkedFor, let page = cause.pageStarted,
                        cause == entry.observation.checkedFor || page == entry.started { continue }
-                    consider(id, other.membershipSince, pageStarted: other.membershipObservedAt)
+                    consider(id, marker.since, pageStarted: marker.started)
                 }
             }
             return result
@@ -270,8 +316,8 @@ final class BookmarkStore {
             // Prefer a pending check for a known merged submission to a guess
             // about an older standalone row.
             guard !entry.merged, let id = cause.id, let source = entries[id] else { return true }
-            return !mergedIDs.contains { peerID in
-                guard let peer = entries[peerID], peer.started < cause.date, peer.state == entry.state else { return false }
+            return !candidateIDs.contains { peerID in
+                guard let peer = entries[peerID], peer.merged, peer.started < cause.date, peer.state == entry.state else { return false }
                 return !peer.isIndependent(of: source)
             }
         }
@@ -288,25 +334,28 @@ final class BookmarkStore {
         }
 
         mutating func accept(_ id: String, saved: Bool, started: Date, membership: TopicMembership?,
-                             membershipObservedAt: Date? = nil, checkedFor: Verification? = nil) -> Bool {
+                             membershipObservedAt: Date? = nil, formStarted: Date? = nil,
+                             checkedFor: Verification? = nil) -> Bool {
             guard let entry = newerEntry(id, saved: saved, started: started, membership: membership,
-                                         membershipObservedAt: membershipObservedAt, checkedFor: checkedFor)
+                                         membershipObservedAt: membershipObservedAt, formStarted: formStarted,
+                                         checkedFor: checkedFor)
             else { return false }
             let old = entries.updateValue(entry, forKey: id)
-            if entry.merged { mergedIDs.insert(id) } else { mergedIDs.remove(id) }
-            if let old, old.merged, old.membership != entry.membership {
-                membershipChanges[id] = (old, started)
+            if entry.possibleMerge { candidateIDs.insert(id) } else { candidateIDs.remove(id) }
+            if let old, old.merged, let marker = entry.membership, old.membership?.value != marker.value {
+                membershipChanges[id] = (old, marker.started)
                 if !entry.merged {
                     // A member leaving can coincide with a replacement. An
                     // unchanged count no longer proves the old group survived.
-                    for peer in mergedIDs {
-                        guard let candidate = entries[peer], candidate.membershipSince < started,
+                    for peer in candidateIDs {
+                        guard let candidate = entries[peer], candidate.merged,
+                              let since = candidate.membership?.since, since < marker.started,
                               !candidate.isIndependent(of: old) else { continue }
-                        entries[peer]?.membershipSince = started
+                        entries[peer]?.membership?.since = marker.started
                     }
                 }
             }
-            return entry.merged || old?.merged == true
+            return entry.possibleMerge || old?.possibleMerge == true
         }
     }
 }

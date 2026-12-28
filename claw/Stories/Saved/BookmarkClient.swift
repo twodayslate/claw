@@ -40,12 +40,20 @@ struct BookmarkClient {
     private func form(for story: NewestStory, explicit: Bool,
                       receive: (Snapshot) -> Void) async throws -> StoryListHTMLParser.Bookmarks {
         var lookup = BookmarkLookup(story, explicit: explicit)
+        var fallback: StoryListHTMLParser.Bookmarks?
         while let page = lookup.next() {
             do {
                 let form = try await load(page, receive: receive)
-                if explicit || form.byID[story.id] != nil { return form }
-                lookup.advance(after: page, pagination: form.pagination)
+                if form.byID[story.id] != nil { return form }
+                if explicit {
+                    // The token is usable even if the row moved. Check the
+                    // neighboring pages for the submission's actual marker.
+                    fallback = form
+                } else {
+                    lookup.advance(after: page, pagination: form.pagination)
+                }
             } catch LobstersPageLoaderError.unsuccessfulStatusCode(404) {
+                if fallback != nil { continue }
                 // A renamed author invalidates the profile URL. Only an explicit
                 // action can use a token from a page without the matching form.
                 guard explicit, case .submitted = page else {
@@ -54,6 +62,7 @@ struct BookmarkClient {
                 return try await load(.hottest(1), receive: receive)
             }
         }
+        if let fallback { return fallback }
         throw SessionError.storyPageUnavailable
     }
 
@@ -110,7 +119,9 @@ struct BookmarkLookup {
             // Prefer a token page that can also identify a recent merge.
             if story.isMerged == true || hidden { pages = [.hottest(1)] }
             else if case .newest = source { pages = [story.submitterPage ?? .hottest(1)] }
-            else { pages = [source ?? .hottest(1)] }
+            else if case .hidden = source { pages = [.hottest(1)] }
+            else if let source { pages = source.nearby }
+            else { pages = [.hottest(1)] }
             return
         }
 
