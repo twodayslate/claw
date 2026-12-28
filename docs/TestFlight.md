@@ -51,12 +51,15 @@ to Xcode without changing normal local signing settings.
 Releases are serialized, with up to 100 pending runs queued without replacing
 one another. GitHub cancels additional runs when that queue is full.
 
-The pinned App Store Connect CLI reads both processed builds and in-flight
-uploads. Each release uses a whole-number build above the highest observed
-iOS build, starting at `1001`. API lookup failures stop publishing, and the
-workflow stops when the next number exceeds `9999`. The number applies to the
-app, widget, and action extension together; the marketing version stays in
-the project.
+The build number uses the UTC year and the TestFlight workflow's
+`GITHUB_RUN_NUMBER`. For example, run 100 in 2027 builds `2027.100`.
+The app, widget and action extension share the same build number.
+The marketing version stays in the project.
+
+The App Store Connect CLI checks both processed and in-flight builds.
+Publishing stops if the lookup fails or an equal or newer build exists.
+Rerunning a job keeps its run number. If a build was already uploaded,
+start a new TestFlight workflow on the default branch for a fresh number.
 
 What to Test starts with “Bug fixes and improvements.” followed by a blank
 line and one abbreviated commit ID per line, oldest first. The upload omits

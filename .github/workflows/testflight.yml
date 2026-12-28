@@ -132,18 +132,7 @@ jobs:
           ASC_ISSUER_ID: ${{ env.APPSTORE_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
           ASC_TIMEOUT: 4m
-        run: |
-          # Include processed and in-flight uploads, even when retrying an older run.
-          # Advance the first component to keep a whole-number build above either.
-          number="$(
-            asc builds next-build-number --app "$APPSTORE_APP_ID" --platform IOS --output json |
-              python3 -c 'import json, sys; latest = json.load(sys.stdin)["latestObservedBuildNumber"]; print(max(1000, int(latest.split(".")[0]) if latest else 0) + 1)'
-          )"
-          if ((number > 9999)); then
-            echo "::error::TestFlight build number range exhausted; update the build numbering strategy."
-            exit 1
-          fi
-          echo "build_number=$number" >> "$GITHUB_OUTPUT"
+        run: python3 -B scripts/CI/testflight_build.py
 
       - name: Build signed IPA
         id: signed-build

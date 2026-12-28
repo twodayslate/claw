@@ -1,80 +1,60 @@
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
+import sys
 import tempfile
-import textwrap
 import unittest
+from unittest.mock import patch
 
-
-REPOSITORY = Path(__file__).resolve().parents[3]
-WORKFLOW = REPOSITORY / ".github/workflows/testflight.yml"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import testflight_build
 
 
 class ReleaseNumberTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
-        self.output = self.root / "github-output"
-        asc = self.root / "asc"
-        asc.write_text(
-            "#!/usr/bin/env python3\n"
-            "import os, sys\n"
-            "print(os.environ['ASC_TEST_RESPONSE'])\n"
-            "sys.exit(int(os.environ.get('ASC_TEST_STATUS', '0')))\n"
-        )
-        asc.chmod(0o700)
-        self.environment = dict(
-            os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
-            APPSTORE_APP_ID="1531645542", GITHUB_OUTPUT=str(self.output),
-            GITHUB_SERVER_URL="https://github.com", GITHUB_REPOSITORY="twodayslate/claw",
-            GITHUB_RUN_ID="123", ASC_TEST_RESPONSE="{}",
-        )
-        blocks = re.findall(r"(?m)^        run: \|\n((?:          [^\n]*\n|\n)+)", WORKFLOW.read_text())
-        self.command = textwrap.dedent(next(block for block in blocks if "next-build-number" in block))
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.output = Path(temporary.name) / "output"
+        env = patch.dict(os.environ, GITHUB_OUTPUT=str(self.output), GITHUB_RUN_NUMBER="100",
+                         GITHUB_RUN_ATTEMPT="2", APPSTORE_APP_ID="fixture")
+        env.start()
+        self.addCleanup(env.stop)
+        clock = patch.object(testflight_build, "datetime")
+        self.now = clock.start().now
+        self.now.return_value = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        self.addCleanup(clock.stop)
+        asc = patch.object(subprocess, "check_output")
+        self.lookup = asc.start()
+        self.addCleanup(asc.stop)
 
-    def run_step(self, latest, status=0):
-        self.environment["ASC_TEST_RESPONSE"] = json.dumps({"latestObservedBuildNumber": latest})
-        self.environment["ASC_TEST_STATUS"] = str(status)
-        return subprocess.run(
-            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.command],
-            cwd=REPOSITORY, env=self.environment, capture_output=True, text=True,
-        )
-
-    def test_next_number_exceeds_existing_and_in_flight_builds(self):
-        for latest, expected in [(None, 1001), ("49", 1001), ("1001", 1002), ("2026.123", 2027), ("9998.99", 9999)]:
+    def test_uses_utc_year_and_run_even_on_retry(self):
+        for latest in (None, "1017", "2026.9999", "2027.99", "2027.99.1"):
             with self.subTest(latest=latest):
-                self.output.unlink(missing_ok=True)
-                result = self.run_step(latest)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                output = self.output.read_text()
-                self.assertIn(f"build_number={expected}\n", output)
-                self.assertNotIn("notes<<", output)  # A separate step reads the upload history.
+                self.lookup.return_value = json.dumps({"latestObservedBuildNumber": latest})
+                testflight_build.main()
+                self.now.assert_called_with(timezone.utc)
+                self.assertEqual(self.output.read_text(), "build_number=2027.100\n")
+                self.output.unlink()
 
-    def test_api_failure_does_not_emit_a_number_even_with_parseable_output(self):
-        result = self.run_step("49", status=23)
-        self.assertNotEqual(result.returncode, 0)
+    def test_duplicate_or_older_run_cannot_publish(self):
+        for latest in ("2027.100", "2027.100.1", "2027.101", "2028", "invalid"):
+            with self.subTest(latest=latest), self.assertRaises(SystemExit):
+                self.lookup.return_value = json.dumps({"latestObservedBuildNumber": latest})
+                testflight_build.main()
         self.assertFalse(self.output.exists())
 
-    def test_exhausted_build_number_range_stops_before_archive(self):
-        result = self.run_step("9999")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("range exhausted", result.stdout)
+    def test_failed_or_malformed_lookup_emits_nothing(self):
+        self.lookup.side_effect = [subprocess.CalledProcessError(23, "asc"), "not-json", "{}"]
+        for error in (subprocess.CalledProcessError, ValueError, KeyError):
+            with self.assertRaises(error):
+                testflight_build.main()
         self.assertFalse(self.output.exists())
 
-    def test_malformed_api_output_stops_before_archive(self):
-        for response in ("not-json", "{}", '{"latestObservedBuildNumber": "invalid"}'):
-            with self.subTest(response=response):
-                self.environment["ASC_TEST_RESPONSE"] = response
-                result = subprocess.run(
-                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.command],
-                    cwd=REPOSITORY, env=self.environment, capture_output=True, text=True,
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(self.output.exists())
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_invalid_run_cannot_publish(self):
+        os.environ["GITHUB_RUN_NUMBER"] = "1.2"
+        with self.assertRaises(SystemExit):
+            testflight_build.main()
+        self.lookup.assert_not_called()
+        self.assertFalse(self.output.exists())
