@@ -144,6 +144,14 @@ final class APIConfiguration: Sendable {
         url(path: page <= 1 ? "/saved" : "/saved/page/\(page)")
     }
 
+    func hiddenWebpageURL(page: Int = 1) -> URL {
+        url(path: page <= 1 ? "/hidden" : "/hidden/page/\(page)")
+    }
+
+    func bookmarkURL(shortID: String, saved: Bool) -> URL {
+        url(path: "/stories/\(shortID)/\(saved ? "save" : "unsave")")
+    }
+
     func tagStoryWebpageURL(tags: [String], page: Int = 1) -> URL {
         let tagPath = tags.joined(separator: ",")
         if page <= 1 {

@@ -50,22 +50,21 @@ class clawTests: XCTestCase {
     func testStorySwipeConfirmationsSurviveUnrelatedModelChanges() {
         var confirmations = StorySwipeConfirmations()
         var model = StorySwipeState(upvoted: false, saved: false, hidden: false)
-        confirmations.confirm(.save, enabled: true)
         confirmations.confirm(.hide, enabled: true)
 
-        // A native vote updates optimistically while the save/hide refresh is pending.
+        // A native vote updates optimistically while the hide refresh is pending.
         model.upvoted = true
         confirmations.reconcile(with: model)
         XCTAssertEqual(confirmations.resolving(model),
-            StorySwipeState(upvoted: true, saved: true, hidden: true))
+            StorySwipeState(upvoted: true, saved: false, hidden: true))
 
-        // A failed vote may roll back without discarding either completed action.
+        // A failed vote may roll back without discarding the completed hide.
         model.upvoted = false
         confirmations.reconcile(with: model)
         XCTAssertEqual(confirmations.resolving(model),
-            StorySwipeState(upvoted: false, saved: true, hidden: true))
+            StorySwipeState(upvoted: false, saved: false, hidden: true))
 
-        // Saved catches up first; only that confirmation should be released.
+        // Changes to the bookmark must leave Hide intact.
         model.saved = true
         confirmations.reconcile(with: model)
         model.saved = false
@@ -87,11 +86,11 @@ class clawTests: XCTestCase {
         confirmations.confirm(.save, enabled: false)
         confirmations.confirm(.hide, enabled: false)
         XCTAssertEqual(confirmations.resolving(model),
-            StorySwipeState(upvoted: false, saved: false, hidden: false))
+            StorySwipeState(upvoted: false, saved: true, hidden: false), "Swipe state must defer to the bookmark store")
         model = StorySwipeState()
         confirmations.reconcile(with: model)
         XCTAssertEqual(confirmations.resolving(model),
-            StorySwipeState(upvoted: false, saved: false, hidden: false))
+            StorySwipeState(upvoted: false, saved: nil, hidden: false))
 
         model = StorySwipeState(upvoted: false, saved: false, hidden: false)
         confirmations.reconcile(with: model)
@@ -127,7 +126,7 @@ class clawTests: XCTestCase {
                                        requestStartedAt: Date(timeIntervalSince1970: 100))
             // A response begun before the actions can arrive after they finish.
             confirmations.reconcile(with: model)
-            XCTAssertEqual(confirmations.resolving(model).saved, enabled)
+            XCTAssertEqual(confirmations.resolving(model).saved, model.saved)
             XCTAssertEqual(confirmations.resolving(model).hidden, enabled)
             XCTAssertEqual(confirmations.resolving(model).upvoted, enabled)
             // The next successful request returns the same Boolean values after
@@ -144,10 +143,10 @@ class clawTests: XCTestCase {
         let model = StorySwipeState(upvoted: false, saved: false, hidden: false,
                                    requestStartedAt: Date(timeIntervalSince1970: 200))
         // A refresh may publish between webpage confirmation and the caller resuming.
-        confirmations.confirm(.save, enabled: true, confirmedAt: Date(timeIntervalSince1970: 100))
+        confirmations.confirm(.vote, enabled: true, confirmedAt: Date(timeIntervalSince1970: 100))
         confirmations.confirm(.hide, enabled: true, confirmedAt: Date(timeIntervalSince1970: 300))
         confirmations.reconcile(with: model)
-        XCTAssertEqual(confirmations.resolving(model).saved, false)
+        XCTAssertEqual(confirmations.resolving(model).upvoted, false)
         XCTAssertEqual(confirmations.resolving(model).hidden, true, "The same response predates the later Hide")
         var optimistic = model
         optimistic.upvoted = true
@@ -1946,6 +1945,13 @@ class clawTests: XCTestCase {
             XCTAssertEqual(storyClient.completedNavigationCount, completedNavigations,
                            "A completed swipe vote request must keep the loaded page")
 
+            // The discussion form supplies membership even on an idempotent
+            // save. A standalone action must not invalidate unrelated rows.
+            var unrelated = NewestStory.placeholder
+            unrelated.user_saved = false
+            unrelated.membership = .standalone
+            unrelated.swipeStateRequestStartedAt = Date()
+            await session.refreshBookmark(for: unrelated)
             for interaction in [LobstersSession.StoryInteraction.vote, .save, .hide] {
                 // A stale row can request a state the retained webpage already has.
                 // Repeating that request must never reverse the displayed action.
@@ -1953,6 +1959,10 @@ class clawTests: XCTestCase {
                     let confirmed = try await session.performStoryInteraction(interaction, desiredState: desiredState,
                         shortID: fixtureID, commentsURL: storyURL)
                     XCTAssertEqual(confirmed.enabled, desiredState)
+                    if interaction == .save {
+                        XCTAssertEqual(session.isSaved(unrelated), false)
+                        XCTAssertFalse(try XCTUnwrap(session.bookmarks).needsRefresh(unrelated))
+                    }
                     let actualState = try await storyClient.callAsyncJavaScript(
                         "return document.getElementById('story_' + shortID).classList.contains(cssClass);",
                         arguments: ["shortID": fixtureID, "cssClass": interaction.cssClass])
@@ -1984,8 +1994,7 @@ class clawTests: XCTestCase {
                 let result = try await otherClient.callAsyncJavaScript(script,
                     arguments: ["shortID": fixtureID, "kind": interaction.rawValue,
                                 "cssClass": interaction.cssClass, "desiredState": desired])
-                let confirmed = interaction == .vote
-                    ? (result as? [String: Any])?["upvoted"] as? Bool : result as? Bool
+                let confirmed = (result as? [String: Any])?[interaction == .vote ? "upvoted" : "enabled"] as? Bool
                 XCTAssertEqual(confirmed, desired)
                 let persisted = try await persistedState(interaction)
                 XCTAssertEqual(persisted, desired)
@@ -2152,7 +2161,7 @@ class clawTests: XCTestCase {
             for desired in [true, false] {
                 let result = try await client.callAsyncJavaScript(LobstersWebActions.storyFormAction,
                     arguments: ["shortID": storyID, "kind": kind, "cssClass": cssClass, "desiredState": desired])
-                XCTAssertEqual(result as? Bool, desired)
+                XCTAssertEqual((result as? [String: Any])?["enabled"] as? Bool, desired)
                 _ = try await client.load(storyURL)
                 let persisted = try StoryHTMLParser.parse(try await pageHTML(from: client), pageURL: storyURL)
                 XCTAssertEqual(kind == "save" ? persisted.user_saved : persisted.user_hidden, desired)

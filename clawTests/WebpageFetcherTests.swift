@@ -728,7 +728,7 @@ final class WebpageFetcherTests: XCTestCase {
     }
 }
 
-private final class WebpageURLProtocol: URLProtocol {
+final class WebpageURLProtocol: URLProtocol {
     static var requestHandler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -765,7 +765,7 @@ private final class WebpageURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
-private final class PendingWebpageURLProtocol: URLProtocol {
+final class PendingWebpageURLProtocol: URLProtocol {
     static var onStart: ((URLRequest) -> Void)?
     static var onLoad: ((PendingWebpageURLProtocol) -> Void)?
 
@@ -2186,6 +2186,8 @@ extension WebpageFetcherTests {
         let loadedIDs = stories.items.map(\.id)
         let cursor = stories.page
         XCTAssertEqual(loadedIDs.count, 26)
+        XCTAssertEqual(stories.items.first?.listPage, .submitted("test", 1))
+        XCTAssertEqual(stories.items.last?.listPage, .submitted("test", 2))
 
         UserStoryFetcher.confirmInteraction(.save, shortID: lastStory.id, enabled: true)
         UserStoryFetcher.confirmInteraction(.hide, shortID: lastStory.id, enabled: true)
@@ -2196,7 +2198,8 @@ extension WebpageFetcherTests {
         let voted = try XCTUnwrap(stories.items.last)
         XCTAssertEqual(voted.score, 17, "Use the confirmed score even when the public profile is stale or has no account state")
         XCTAssertEqual(otherProfile.items.first?.score, 17, "Every loaded profile must receive the confirmed score")
-        XCTAssertEqual(voted.swipeState, StorySwipeState(upvoted: true, saved: true, hidden: true))
+        XCTAssertEqual(voted.swipeState, StorySwipeState(upvoted: true, saved: nil, hidden: true),
+                       "A public profile cannot retain one account’s bookmark")
         XCTAssertEqual(voted.id, lastStory.id)
         XCTAssertNotEqual(voted, lastStory, "SwiftUI must recognize changed values with the same story identity")
         refreshedStory.score = 16
@@ -2439,11 +2442,12 @@ extension WebpageFetcherTests {
 }
 
 extension WebpageFetcherTests {
-    private func savedPage(_ ids: [String], username: String = "alice", more: Bool = false) -> String {
+    func savedPage(_ ids: [String], username: String = "alice", more: Bool = false, merged: Bool = false) -> String {
+        let marker = merged ? #"<span class="merge">2</span>"# : ""
         let rows = ids.map { id in
             """
             <li class="story saved" data-shortid="\(id)">
-              <h2 class="link"><a class="u-url" href="/s/\(id)">Story \(id)</a></h2>
+              \(marker)<h2 class="link"><a class="u-url" href="/s/\(id)">Story \(id)</a></h2>
             </li>
             """
         }.joined()
@@ -2768,6 +2772,11 @@ extension WebpageFetcherTests {
             webClient: LobstersWebViewClient(dataStore: dataStore),
             storyWebClient: LobstersWebViewClient(dataStore: dataStore),
             avatarLoader: LobstersAvatarLoader(pageLoader: loader), coordinator: coordinator)
+        let peer = LobstersSession(pageLoader: loader,
+            webClient: LobstersWebViewClient(dataStore: dataStore),
+            storyWebClient: LobstersWebViewClient(dataStore: dataStore),
+            avatarLoader: LobstersAvatarLoader(pageLoader: loader), coordinator: coordinator)
+        peer.setEntitlementAvailable(true)
         let source = LobstersSession(coordinator: coordinator)
         session.setEntitlementAvailable(true)
         let cookie = try XCTUnwrap(HTTPCookie(properties: [
@@ -2783,6 +2792,8 @@ extension WebpageFetcherTests {
 
         await coordinator.didAuthenticate(username: "alice", cookie: cookie, source: source)
         let first = try XCTUnwrap(session.savedStories(forProfile: "Alice"))
+        XCTAssertTrue(session.bookmarks === peer.bookmarks)
+        XCTAssertTrue(first === peer.savedStories(forProfile: "alice"))
         XCTAssertNil(session.savedStories(forProfile: "bob"))
         try await first.load()
         var story = try XCTUnwrap(first.items.first)
@@ -2790,19 +2801,21 @@ extension WebpageFetcherTests {
         profileRow.user_saved = nil
         profileRow.swipeStateRequestStartedAt = nil
         XCTAssertEqual(session.isSaved(profileRow), true)
-        let now = Date()
-        coordinator.didSave(shortID: story.id, change: .init(enabled: false, confirmedAt: now), username: "alice")
+        session.bookmarks?.confirm(story.id, saved: false, membership: .standalone)
         XCTAssertFalse(try XCTUnwrap(session.isSaved(story)))
+        XCTAssertEqual(peer.isSaved(profileRow), false)
         XCTAssertEqual(session.isSaved(profileRow), false)
         XCTAssertTrue(first.items.isEmpty)
         html = savedPage([])
         try await first.reload()
         XCTAssertEqual(session.isSaved(profileRow), false, "An empty list must preserve a confirmed unsave")
         story.swipeStateRequestStartedAt = Date()
+        await session.refreshBookmark(for: story)
         XCTAssertTrue(try XCTUnwrap(session.isSaved(story)), "Newer reads must supersede older confirmations")
+        XCTAssertEqual(peer.isSaved(profileRow), true, "A fresh feed also updates another window's profile")
         try await first.reload()
         XCTAssertNil(session.isSaved(story), "A later removal must invalidate a web save seen only in the feed")
-        XCTAssertEqual(session.isSaved(profileRow), false)
+        XCTAssertNil(peer.isSaved(profileRow))
         html = savedPage(["one"])
         try await first.load()
         XCTAssertEqual(first.items.count, 1)
@@ -2822,12 +2835,12 @@ extension WebpageFetcherTests {
         XCTAssertTrue(first.items.isEmpty)
         XCTAssertTrue(second.items.isEmpty)
         XCTAssertNil(session.isSaved(profileRow))
-        story.swipeStateRequestStartedAt = now
         XCTAssertNil(session.isSaved(story), "Do not show Alice’s saved state while Bob’s feed loads")
         try await second.load()
         XCTAssertEqual(second.items.map(\.id), ["other"])
         await coordinator.didSignOut(source: source)
         XCTAssertNil(session.savedStories(forProfile: "bob"))
+        XCTAssertNil(peer.bookmarks)
         XCTAssertTrue(second.items.isEmpty)
     }
 }
@@ -2867,7 +2880,7 @@ extension WebpageFetcherTests {
         let feedOnly = try XCTUnwrap(hottest.items.first { $0.id == "feedonly" })
         let row = try XCTUnwrap(hottest.items.first { $0.id == "ytdoms" })
         XCTAssertEqual(session.isSaved(feedOnly), true)
-        coordinator.didSave(shortID: row.id, change: .init(enabled: true, confirmedAt: Date()), username: "alice")
+        session.bookmarks?.confirm(row.id, saved: true, membership: .standalone)
         html = savedPage(["other", "other"])
         try await saved.load()
         XCTAssertEqual(saved.skippedStoryCount, 1)
@@ -2937,7 +2950,7 @@ extension WebpageFetcherTests {
             let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
             var row = NewestStory.placeholder
             row.short_id = "one"
-            coordinator.didSave(shortID: row.id, change: .init(enabled: true, confirmedAt: Date()), username: "alice")
+            session.bookmarks?.confirm(row.id, saved: true, membership: .standalone)
             let requested = expectation(description: "Saved refresh requested")
             var pending: PendingWebpageURLProtocol?
             PendingWebpageURLProtocol.onLoad = { request in
@@ -2951,7 +2964,7 @@ extension WebpageFetcherTests {
             let load = Task { try await saved.load() }
             await fulfillment(of: [requested], timeout: 5)
             if signOut { await coordinator.didSignOut(source: source) }
-            else { coordinator.didSave(shortID: row.id, change: .init(enabled: false, confirmedAt: Date()), username: "alice") }
+            else { session.bookmarks?.confirm(row.id, saved: false, membership: .standalone) }
             try XCTUnwrap(pending).respond(with: savedPage(["one"]))
             try await load.value
             XCTAssertEqual(session.isSaved(row), signOut ? nil : false)
@@ -3126,8 +3139,7 @@ extension WebpageFetcherTests {
         profileRow.short_id = "ytdoms"
         profileRow.user_saved = nil
         profileRow.swipeStateRequestStartedAt = nil
-        coordinator.didSave(shortID: profileRow.id,
-            change: .init(enabled: true, confirmedAt: Date()), username: "alice")
+        session.bookmarks?.confirm(profileRow.id, saved: true, membership: .standalone)
         let requested = expectation(description: "Footer loads the last page of Saved")
         PendingWebpageURLProtocol.onLoad = { request in
             let path = request.request.url?.path
@@ -3148,6 +3160,7 @@ extension WebpageFetcherTests {
         let hottest = HottestFetcher(pageLoader: loader)
         try await hottest.load()
         let feedRow = try XCTUnwrap(hottest.items.first)
+        await session.refreshBookmark(for: feedRow)
         XCTAssertEqual(session.isSaved(feedRow), true)
 
         let (window, previousKeyWindow) = try hostSavedStories(saved, session: session)

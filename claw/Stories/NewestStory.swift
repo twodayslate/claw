@@ -7,6 +7,46 @@
 
 import Foundation
 
+// Keep the actual page even when pagination drops duplicate or malformed rows.
+// Only list routes can be used for an authenticated bookmark lookup.
+enum StoryListPage: Codable, Hashable, Sendable {
+    case hottest(Int)
+    case newest(Int)
+    case tag([String], Int)
+    case saved(Int)
+    case hidden(Int)
+    case submitted(String, Int)
+
+    /// A retained row may have crossed either page boundary since the list loaded.
+    var nearby: [Self] {
+        func pages(_ number: Int, _ make: (Int) -> Self) -> [Self] {
+            var result = [self, make(number + 1)]
+            if number > 1 { result.append(make(number - 1)) }
+            return result
+        }
+        switch self {
+        case .hottest(let number): return pages(number, Self.hottest)
+        case .tag(let tags, let number): return pages(number) { .tag(tags, $0) }
+        case .saved(let number): return pages(number, Self.saved)
+        case .submitted(let author, let number): return pages(number) { .submitted(author, $0) }
+        case .newest, .hidden: return []
+        }
+    }
+
+    var url: URL {
+        let api = APIConfiguration.shared
+        switch self {
+        case .hottest(let page): return api.hottestWebpageURL(page: page)
+        case .newest(let page): return api.newestWebpageURL(page: page)
+        case .tag(let tags, let page): return api.tagStoryWebpageURL(tags: tags, page: page)
+        case .saved(let page): return api.savedWebpageURL(page: page)
+        case .hidden(let page): return api.hiddenWebpageURL(page: page)
+        case .submitted(let username, let page):
+            return api.userStoriesURL(username: username, page: page).deletingPathExtension()
+        }
+    }
+}
+
 struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
     var short_id: String
     var short_id_url: String
@@ -28,6 +68,8 @@ struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
     var user_saved: Bool? = nil
     var user_hidden: Bool? = nil
     var swipeStateRequestStartedAt: Date? = nil
+    var listPage: StoryListPage? = nil
+    var membership: TopicMembership? = nil
 
     var swipeState: StorySwipeState {
         StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden,

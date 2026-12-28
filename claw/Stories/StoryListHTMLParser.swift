@@ -24,14 +24,61 @@ struct ParsedStoryList: Sendable {
     let stories: [NewestStory]
     let skippedStoryCount: Int
 
-    func recordingRequestStarted(at date: Date) -> Self {
+    func recordingRequestStarted(at date: Date, page: StoryListPage) -> Self {
         var stories = stories
-        for index in stories.indices { stories[index].swipeStateRequestStartedAt = date }
+        for index in stories.indices {
+            stories[index].swipeStateRequestStartedAt = date
+            stories[index].listPage = page
+        }
         return Self(stories: stories, skippedStoryCount: skippedStoryCount)
     }
 }
 
 struct StoryListHTMLParser {
+    struct BookmarkPagination: Sendable {
+        let nextPath: String?
+        let lastSubmittedAt: Date?
+    }
+
+    struct Bookmarks: Sendable {
+        let token: String
+        let pagination: BookmarkPagination
+        struct Item: Sendable {
+            let saved: Bool
+            let membership: TopicMembership
+        }
+        var byID: [String: Item] = [:]
+    }
+
+    private static func membership(of row: Element) throws -> TopicMembership {
+        try TopicMembership(marker: row.select("span.merge").first()?.text())
+    }
+
+    static func bookmarks(_ html: String, username: String) async throws -> Bookmarks {
+        try await Task.detached(priority: .userInitiated) {
+            let document = try SwiftSoup.parse(html)
+            guard try document.body()?.attr("data-username") == username,
+                  let token = try document.select("meta[name=csrf-token]").first()?.attr("content"),
+                  !token.isEmpty else { throw LobstersPageLoaderError.invalidResponse }
+            let rows = try document.select("li[id^=story_]").array()
+            let timestamp = try rows.last?.select(".byline time").first()?.attr("data-at-unix")
+            let next = try document.select("a[rel=next]").first()?.attr("href")
+            let pagination = BookmarkPagination(
+                nextPath: next.flatMap { URL(string: $0)?.path },
+                lastSubmittedAt: timestamp.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
+            )
+            var result = Bookmarks(token: token, pagination: pagination)
+            for row in rows {
+                let id = String(row.id().dropFirst("story_".count))
+                guard let form = try row.select("form.saver").first(),
+                      let bookmark = try LobstersHTMLParser.bookmark(from: form),
+                      bookmark.id == id else { continue }
+                result.byID[id] = .init(saved: bookmark.saved, membership: try membership(of: row))
+            }
+            return result
+        }.value
+    }
+
     static func parse(_ html: String, pageURL: URL) throws -> ParsedStoryList {
         let document = try SwiftSoup.parse(html, pageURL.absoluteString)
         return try parse(document, pageURL: pageURL)
@@ -139,7 +186,8 @@ struct StoryListHTMLParser {
             tags: fields.tags,
             user_upvoted: fields.userUpvoted,
             user_saved: element.hasClass("saved"),
-            user_hidden: element.hasClass("hidden")
+            user_hidden: element.hasClass("hidden"),
+            membership: try membership(of: element)
         )
     }
 }

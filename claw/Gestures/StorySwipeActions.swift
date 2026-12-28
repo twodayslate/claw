@@ -13,12 +13,11 @@ struct StorySwipeConfirmations: Equatable {
     }
 
     private var upvoted: Confirmation?
-    private var saved: Confirmation?
     private var hidden: Confirmation?
 
     func resolving(_ state: StorySwipeState) -> StorySwipeState {
         StorySwipeState(upvoted: upvoted?.enabled ?? state.upvoted,
-            saved: saved?.enabled ?? state.saved, hidden: hidden?.enabled ?? state.hidden,
+            saved: state.saved, hidden: hidden?.enabled ?? state.hidden,
             requestStartedAt: state.requestStartedAt)
     }
 
@@ -27,16 +26,21 @@ struct StorySwipeConfirmations: Equatable {
         let confirmation = Confirmation(enabled: enabled, confirmedAt: confirmedAt)
         switch interaction {
         case .vote: upvoted = confirmation
-        case .save: saved = confirmation
+        case .save: break // The account store owns bookmark confirmations.
         case .hide: hidden = confirmation
         }
     }
 
     mutating func reconcile(with state: StorySwipeState) {
         if upvoted?.isSuperseded(by: state.upvoted, requestStartedAt: state.requestStartedAt) == true { upvoted = nil }
-        if saved?.isSuperseded(by: state.saved, requestStartedAt: state.requestStartedAt) == true { saved = nil }
         if hidden?.isSuperseded(by: state.hidden, requestStartedAt: state.requestStartedAt) == true { hidden = nil }
     }
+}
+
+private struct BookmarkRefresh: Equatable {
+    let id: String
+    let started: Date?
+    let revision: Int?
 }
 
 private struct StoryActions<S: GenericStory, Share: View>: ViewModifier {
@@ -116,6 +120,11 @@ private struct StoryActions<S: GenericStory, Share: View>: ViewModifier {
             } message: { failure in
                 Text(failure.error.localizedDescription)
             }
+            .task(id: canUseAccountActions ? BookmarkRefresh(id: story.short_id,
+                started: story.swipeState.requestStartedAt, revision: session.bookmarks?.revision) : nil) {
+                guard canUseAccountActions else { return }
+                await session.refreshBookmark(for: story)
+            }
             .onChange(of: story.swipeState) { _, state in confirmations.reconcile(with: state) }
             // A refresh can reach the model before the action's Task resumes.
             .onChange(of: confirmations) { confirmations.reconcile(with: story.swipeState) }
@@ -190,11 +199,14 @@ private struct StoryActions<S: GenericStory, Share: View>: ViewModifier {
             defer { pendingAction = false }
             guard account == session.username else { return }
             do {
+                if interaction == .save, !isHeader {
+                    guard let row = story as? NewestStory else { throw LobstersSession.SessionError.storyPageUnavailable }
+                    try await session.saveFromList(row, desiredState: desiredState)
+                    return
+                }
                 let confirmation = try await session.performStoryInteraction(interaction, desiredState: desiredState,
                     shortID: story.short_id, commentsURL: URL(string: story.comments_url))
-                if interaction != .save {
-                    confirmations.confirm(interaction, enabled: confirmation.enabled, confirmedAt: confirmation.confirmedAt)
-                }
+                confirmations.confirm(interaction, enabled: confirmation.enabled, confirmedAt: confirmation.confirmedAt)
             } catch is CancellationError {
                 return
             } catch {

@@ -5,6 +5,17 @@
 
 import Foundation
 
+// A bookmark request must never follow an HTML fallback to the discussion.
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    static let shared = NoRedirectDelegate()
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 private final class URLSessionTaskBox: @unchecked Sendable {
     private let lock = NSLock()
     private var task: URLSessionTask?
@@ -214,7 +225,7 @@ final class LobstersPageLoader: @unchecked Sendable {
         try await load(URLRequest(url: url))
     }
 
-    func load(_ originalRequest: URLRequest) async throws -> LoadedLobstersPage {
+    func load(_ originalRequest: URLRequest, followRedirects: Bool = true) async throws -> LoadedLobstersPage {
         var request = originalRequest
         if request.value(forHTTPHeaderField: "Accept") == nil {
             request.setValue(
@@ -226,7 +237,7 @@ final class LobstersPageLoader: @unchecked Sendable {
 
         try attachStoredCookie(to: &request)
 
-        let (data, response) = try await data(for: request)
+        let (data, response) = try await data(for: request, followRedirects: followRedirects)
         guard let response = response as? HTTPURLResponse else {
             throw LobstersPageLoaderError.invalidResponse
         }
@@ -241,10 +252,14 @@ final class LobstersPageLoader: @unchecked Sendable {
     }
 
     func data(from url: URL) async throws -> Data {
-        var request = URLRequest(url: url)
+        try await data(from: URLRequest(url: url))
+    }
+
+    func data(from originalRequest: URLRequest, followRedirects: Bool = true) async throws -> Data {
+        var request = originalRequest
         await request.setUserAgent()
         try attachStoredCookie(to: &request)
-        let (data, response) = try await data(for: request)
+        let (data, response) = try await data(for: request, followRedirects: followRedirects)
         guard let response = response as? HTTPURLResponse else {
             throw LobstersPageLoaderError.invalidResponse
         }
@@ -262,11 +277,11 @@ final class LobstersPageLoader: @unchecked Sendable {
         request.setValue(cookie.requestHeaderValue, forHTTPHeaderField: "Cookie")
     }
 
-    private func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    private func data(for request: URLRequest, followRedirects: Bool = true) async throws -> (Data, URLResponse) {
         for attempt in 0..<3 {
             do {
                 if let url = request.url { try await throttle.acquire(url) }
-                let result = try await performDataTask(for: request)
+                let result = try await performDataTask(for: request, followRedirects: followRedirects)
                 if let response = result.1 as? HTTPURLResponse,
                    let error = throttle.observe(response) {
                     throw error
@@ -288,7 +303,7 @@ final class LobstersPageLoader: @unchecked Sendable {
         throw LobstersPageLoaderError.invalidResponse
     }
 
-    private func performDataTask(for request: URLRequest) async throws -> (Data, URLResponse) {
+    private func performDataTask(for request: URLRequest, followRedirects: Bool) async throws -> (Data, URLResponse) {
         // Avoid Foundation's async URLSession overlay so transient networking
         // process teardown arrives as a retryable request error.
         let taskBox = URLSessionTaskBox()
@@ -305,6 +320,7 @@ final class LobstersPageLoader: @unchecked Sendable {
                         )
                     }
                 }
+                if !followRedirects { task.delegate = NoRedirectDelegate.shared }
                 taskBox.setTask(task)
                 task.resume()
             }

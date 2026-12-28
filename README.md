@@ -188,9 +188,10 @@ Tap the bookmark in a discussion or press and hold a story and choose
 
 Saved uses the same list as Lobsters on the web. Tap a story to open its
 discussion, scroll to load more, or pull down to refresh after saving on
-another device. Refreshing Saved leaves unread comments intact. Tag filters
-can hide a bookmark, so Claw may show **Save / Unsave** until it can confirm
-the story’s status. Signing out clears the list from Claw.
+another device. You can save or unsave stories from a list and refresh Saved
+without marking comments as read. Tag filters can hide a bookmark, so Claw may
+show **Save / Unsave** until it can confirm the story’s status. Signing out
+clears the list from Claw.
 
 ### Swipe gestures (iOS 27 and later)
 
@@ -210,9 +211,24 @@ right and reply on the left, with full swipes disabled. Story sharing also offer
 the submitted URL and its archive URL; comments can share or expand/collapse.
 Voting, saving, hiding, and replying require a signed-in supporter account and
 use the current Lobsters webpage controls. Sharing and collapsing work signed out.
-Save and Hide refresh their webpage first so changes from another client are
-respected, including Unsave and Unhide. Votes reuse the loaded page after a completed
-request; a matching cached vote is checked on a fresh page before confirmation.
+List bookmarks use the website's authenticated save action without opening
+the discussion. If a story moves in a ranked list, Claw looks on neighboring
+pages. A missing row alone leaves unrelated bookmarks unchanged. For Newest,
+Claw checks the submitter's paginated stories so the website's Last Read divider
+stays put. Once Claw has an authenticated token, an explicit Save or Unsave can
+still finish if an optional page lookup temporarily fails.
+Lobsters shares a bookmark across submissions in a merged discussion.
+Claw tracks the bookmark and the merge marker separately so a delayed feed
+can report a merge without undoing a confirmed save.
+Claw checks each submission separately because a moderator can replace a
+submission without changing the count. When two submissions consistently
+return different bookmark states, Claw keeps both answers until it sees a
+change. Each batch of background checks covers at most six distinct pages,
+including failed lookups. If a row still shows **Save / Unsave**, tapping it
+checks the current action before sending it.
+Discussion bookmarks and Hide refresh their webpage first. Votes reuse the
+loaded page after a completed request. Claw checks a matching cached vote on
+a fresh page before confirming it.
 Profile votes with unknown account state read the current state before toggling.
 The app continues to support iOS 26; gesture settings and swipe actions require iOS 27.
 

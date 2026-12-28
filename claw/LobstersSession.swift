@@ -75,23 +75,17 @@ final class LobstersSession: ObservableObject {
     @Published private(set) var state: State = .checking {
         didSet {
             let account = isAuthenticated ? username : nil
-            guard savedStories?.username != account else { return }
-            savedStories?.invalidateContent()
-            savedStories = account.map { SavedStoriesFetcher(username: $0, pageLoader: pageLoader) }
-            lastCompleteSavedRequest = .distantPast
-            savedStates.removeAll()
-            savedStories?.didLoadPage = { [weak self] list, page, started in
-                self?.reconcileSavedPage(list, page: page, started: started)
+            guard bookmarks?.username != account else { return }
+            let previous = bookmarks
+            bookmarks = account.map {
+                coordinator.bookmarks(for: $0) ?? BookmarkStore(username: $0, pageLoader: pageLoader)
+            }
+            if let previous, coordinator.bookmarks(for: previous.username) == nil {
+                previous.invalidate()
             }
         }
     }
-    private var savedStories: SavedStoriesFetcher?
-    private var lastCompleteSavedRequest = Date.distantPast
-    private struct SavedState {
-        var isSaved: Bool?
-        let confirmedAt: Date
-    }
-    @Published private var savedStates: [String: SavedState] = [:]
+    @Published private(set) var bookmarks: BookmarkStore?
     @Published private(set) var avatarURL: URL?
     @Published private(set) var avatarImage: UIImage?
     @Published private(set) var activeAction: Action?
@@ -406,64 +400,42 @@ final class LobstersSession: ObservableObject {
     }
 
     func savedStories(forProfile username: String?) -> SavedStoriesFetcher? {
-        guard let username, let savedStories,
-              savedStories.username.caseInsensitiveCompare(username) == .orderedSame else { return nil }
-        return savedStories
+        guard let username, let bookmarks,
+              bookmarks.username.caseInsensitiveCompare(username) == .orderedSame else { return nil }
+        return bookmarks.savedStories
     }
 
-    /// A menu and a swipe may be on different copies of the same story.
-    /// Prefer the latest action or Saved refresh until this copy has a newer server response.
     func isSaved(_ story: some GenericStory) -> Bool? {
-        guard let savedStories else { return nil }
-        let state = story.swipeState
-        let bookmark = savedStates[story.short_id]
-        if let bookmark,
-           state.saved == nil || (state.requestStartedAt ?? .distantPast) <= bookmark.confirmedAt {
-            return bookmark.isSaved
-        }
-        // Public feed rows can outlive an account switch while refreshing.
-        guard let started = state.requestStartedAt, started >= savedStories.signedInAt else { return nil }
-        // A missing bookmark makes an older positive feed row uncertain, even if
-        // only the feed had seen it. A confirmed removal still agrees with Saved.
-        if state.saved == true, started <= lastCompleteSavedRequest, bookmark?.isSaved != true {
-            return nil
-        }
-        return state.saved
+        bookmarks?.state(for: story).value
     }
 
-    fileprivate func confirmSave(shortID: String, change: StoryInteractionConfirmation) {
-        savedStates[shortID] = .init(isSaved: change.enabled, confirmedAt: change.confirmedAt)
-        savedStories?.confirm(shortID: shortID, saved: change.enabled)
+    private func bookmarkClient() throws -> BookmarkClient {
+        let generation = try authenticatedGeneration()
+        guard let username, let cookie = try credentialStore.loadCookie(for: baseURL),
+              !cookie.isSecure || baseURL.scheme == "https" else { throw SessionError.signedOut }
+        return BookmarkClient(username: username, cookie: cookie, loader: pageLoader) { [weak self] in
+            guard self?.isCurrentSession(generation) == true else { throw SessionError.signedOut }
+        }
     }
 
-    private func reconcileSavedPage(_ list: SavedStoriesFetcher, page: [NewestStory], started: Date) {
-        guard list === savedStories else { return }
-        // Profile JSON has no account state. Carry newer web saves over to those
-        // rows without triggering another reload or treating a partial list as complete.
-        var states = savedStates
-        for story in page where (states[story.id]?.confirmedAt ?? .distantPast) <= started {
-            states[story.id] = .init(isSaved: true, confirmedAt: started)
+    func refreshBookmark(for story: some GenericStory) async {
+        guard let bookmarks else { return }
+        bookmarks.observe(story)
+        guard bookmarks.needsRefresh(story), let client = try? bookmarkClient() else { return }
+        await bookmarks.refresh(story, using: client)
+    }
+
+    func saveFromList(_ story: NewestStory, desiredState: Bool?) async throws {
+        try await perform(.storySave(story.short_id), reloadOnFailure: false) {
+            guard let bookmarks else { throw SessionError.signedOut }
+            try await bookmarks.save(story, desiredState: desiredState, using: bookmarkClient())
         }
-        if !list.hasMorePages, list.skippedStoryCount == 0 {
-            // Tag filters can hide a bookmark. Fetching its discussion to check
-            // would mark comments read, so wait for a normal, newer response.
-            let firstRequest = list.items.first?.swipeStateRequestStartedAt ?? started
-            let ids = Set(list.items.map(\.id))
-            // Keep the last confirmation time so a newer feed can still establish
-            // an unsave. The final request covers rows loaded between pages.
-            for (id, bookmark) in savedStates where bookmark.isSaved == true && bookmark.confirmedAt <= firstRequest {
-                if !ids.contains(id) {
-                    states[id]?.isSaved = nil
-                }
-            }
-            lastCompleteSavedRequest = started
-        }
-        savedStates = states
     }
 
     /// Apply the displayed state; neutral labels without account state still toggle the webpage.
     func performStoryInteraction(_ interaction: StoryInteraction, desiredState: Bool?,
-                                 shortID: String, commentsURL: URL?) async throws -> StoryInteractionConfirmation {
+                                 shortID: String, commentsURL: URL?) async throws
+        -> StoryInteractionConfirmation {
         let action: Action
         switch interaction {
         case .vote: action = .storyVote(shortID)
@@ -473,6 +445,7 @@ final class LobstersSession: ObservableObject {
         return try await perform(action) {
             let generation = try authenticatedGeneration()
             // Form actions and the direction of a neutral toggle need current account state.
+            let started = Date()
             try await ensureStoryPage(shortID: shortID, commentsURL: commentsURL,
                                       refresh: interaction != .vote || desiredState == nil)
             guard isCurrentSession(generation) else { throw SessionError.signedOut }
@@ -486,6 +459,7 @@ final class LobstersSession: ObservableObject {
                 guard let current = current as? Bool else { throw SessionError.storyPageUnavailable }
                 desired = !current
             }
+            var membership: TopicMembership?
             if interaction == .vote {
                 try await performVoteAction(script: LobstersWebActions.storyVote, shortID: shortID,
                     desiredState: desired, selector: "#story_\(shortID)", generation: generation)
@@ -495,7 +469,13 @@ final class LobstersSession: ObservableObject {
                         LobstersWebActions.storyFormAction,
                         arguments: ["shortID": shortID, "kind": interaction.rawValue,
                                     "cssClass": interaction.cssClass, "desiredState": desired])
-                    guard result as? Bool == desired else { throw SessionError.storyActionFailed }
+                    guard let confirmation = result as? [String: Any],
+                          confirmation["enabled"] as? Bool == desired else { throw SessionError.storyActionFailed }
+                    let marker = confirmation["marker"] as? String
+                    let formCount = confirmation["formCount"] as? Int ?? 0
+                    if marker != nil || formCount > 0 {
+                        membership = TopicMembership(marker: marker, formCount: formCount)
+                    }
                 } catch where interaction == .save && !(error is CancellationError) {
                     guard isCurrentSession(generation) else { throw SessionError.signedOut }
                     // A neutral toggle has a definite target by the time the form is sent.
@@ -503,13 +483,25 @@ final class LobstersSession: ObservableObject {
                     throw SaveFailure(error: error, desiredState: desired)
                 }
             }
+            // Hide already loaded a fresh discussion. Keep its bookmark for
+            // the retained profile row, even if filters or pagination keep the
+            // story off the first Hidden page. Never open it again for Save.
+            if interaction == .hide, desired, UserStoryFetcher.containsStory(shortID: shortID),
+               let saved = try? await storyWebClient.callAsyncJavaScript(
+                "return document.getElementById('story_' + shortID)?.classList.contains('saved') ?? null;",
+                arguments: ["shortID": shortID]) as? Bool,
+               isCurrentSession(generation) {
+                bookmarks?.record(shortID, saved: saved, started: started, membership: membership)
+            }
             guard isCurrentSession(generation) else { throw SessionError.signedOut }
             let confirmation = StoryInteractionConfirmation(enabled: desired, confirmedAt: Date())
-            if interaction == .save, let username {
-                coordinator.didSave(shortID: shortID, change: confirmation, username: username)
+            if interaction == .save {
+                bookmarks?.confirm(shortID, saved: desired, membership: membership, membershipObservedAt: started)
+                contentRefresher.invalidate()
+            } else {
+                try await confirmStoryInteraction(interaction, shortID: shortID, enabled: desired,
+                                                  generation: generation)
             }
-            try await confirmStoryInteraction(interaction, shortID: shortID, enabled: desired,
-                                              generation: generation)
             return confirmation
         }
     }
@@ -807,9 +799,7 @@ final class LobstersSession: ObservableObject {
         guard isCurrentSession(generation) else { throw SessionError.signedOut }
         // Comment points contribute to Saved's hotness ordering too. Rebuild
         // its cursor after comment actions, just as after a story vote.
-        for list in coordinator.savedLists(for: username) {
-            list.invalidatePagination()
-        }
+        bookmarks?.savedStories.invalidatePagination()
         contentRefresher.invalidate()
     }
 
@@ -822,7 +812,7 @@ final class LobstersSession: ObservableObject {
         var refreshedStory: NewestStory?
         if interaction == .vote,
            UserStoryFetcher.containsStory(shortID: shortID) ||
-            coordinator.savedLists(for: username).contains(where: { $0.items.contains { $0.id == shortID } }) {
+            bookmarks?.savedStories.items.contains(where: { $0.id == shortID }) == true {
             do {
                 let url = APIConfiguration.shared.storyURL(shortId: shortID)
                 let page = try await pageLoader.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
@@ -838,12 +828,8 @@ final class LobstersSession: ObservableObject {
         guard isCurrentSession(generation) else { throw SessionError.signedOut }
         UserStoryFetcher.confirmInteraction(interaction, shortID: shortID, enabled: enabled,
                                            refreshedStory: refreshedStory)
-        if interaction != .save {
-            for list in coordinator.savedLists(for: username) {
-                list.confirmInteraction(interaction, shortID: shortID, enabled: enabled,
-                                        refreshedStory: refreshedStory)
-            }
-        }
+        bookmarks?.savedStories.confirmInteraction(interaction, shortID: shortID, enabled: enabled,
+                                                     refreshedStory: refreshedStory)
         contentRefresher.invalidate()
     }
 
@@ -1494,15 +1480,10 @@ final class LobstersSessionCoordinator {
         }
     }
 
-    func didSave(shortID: String, change: LobstersSession.StoryInteractionConfirmation, username: String) {
-        compactSessions()
-        for session in sessions.compactMap(\.value) where session.isAuthenticated && session.username == username {
-            session.confirmSave(shortID: shortID, change: change)
-        }
-    }
-
-    func savedLists(for username: String?) -> [SavedStoriesFetcher] {
-        sessions.compactMap { $0.value?.savedStories(forProfile: username) }
+    // Windows for the same signed-in account share one store. The coordinator
+    // holds no strong reference that could survive the last window signing out.
+    func bookmarks(for username: String) -> BookmarkStore? {
+        sessions.lazy.compactMap { $0.value?.bookmarks }.first { $0.username == username }
     }
 
     private func compactSessions() {

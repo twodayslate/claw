@@ -73,6 +73,12 @@ struct StoryHTMLParser {
             return storyID == fields.shortID && parentID == nil
         }
 
+        let marker = try storyElement.select("span.merge").first()?.text()
+        let submissions = try storyElement.select("form.saver").array().compactMap {
+            try LobstersHTMLParser.bookmark(from: $0)?.id
+        }
+        let membership = TopicMembership(marker: marker, formCount: Set(submissions + [fields.shortID]).count)
+
         return Story(
             short_id: fields.shortID,
             short_id_url: fields.storyURL.absoluteString,
@@ -95,7 +101,8 @@ struct StoryHTMLParser {
             user_upvoted: fields.userUpvoted,
             can_comment: canComment,
             user_saved: storyElement.hasClass("saved"),
-            user_hidden: storyElement.hasClass("hidden")
+            user_hidden: storyElement.hasClass("hidden"),
+            membership: membership
         )
     }
 

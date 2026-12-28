@@ -1,6 +1,6 @@
 import Foundation
 
-/// Owned by one signed-in session. Private pages never enter the shared feed caches.
+/// Owned by one signed-in account. Private pages never enter the shared feed caches.
 @MainActor
 final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
     let username: String
@@ -58,7 +58,7 @@ final class SavedStoriesFetcher: GenericArrayFetcher<NewestStory> {
             let result = try await StoryListHTMLParser.parseSaved(loaded.html, pageURL: url, username: username)
             try Task.checkCancellation()
             guard isCurrentContentGeneration(generation) else { return }
-            let parsed = result.stories.recordingRequestStarted(at: started)
+            let parsed = result.stories.recordingRequestStarted(at: started, page: .saved(number))
             let stories = ParsedStoryList(stories: parsed.stories.map { item in
                 var story = item
                 for (interaction, confirmation) in confirmations[item.id] ?? [:] {
