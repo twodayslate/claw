@@ -46,7 +46,7 @@ final class BookmarkStore {
         let row = story.swipeState
         guard let saved = row.saved, let started = row.requestStartedAt,
               started >= savedStories.signedInAt else { return cached }
-        return records.newerEntry(story.short_id, saved: saved, started: started, merged: story.isMerged) ?? cached
+        return records.newerEntry(story.short_id, saved: saved, started: started, membership: story.membership) ?? cached
     }
 
     func state(for story: some GenericStory) -> State {
@@ -63,11 +63,11 @@ final class BookmarkStore {
         let row = story.swipeState
         guard let saved = row.saved, let started = row.requestStartedAt,
               started >= savedStories.signedInAt else { return }
-        record(story.short_id, saved: saved, started: started, merged: story.isMerged)
+        record(story.short_id, saved: saved, started: started, membership: story.membership)
     }
 
-    func record(_ id: String, saved: Bool, started: Date, merged: Bool? = nil) {
-        if records.accept(id, saved: saved, started: started, merged: merged) { restartChecks() }
+    func record(_ id: String, saved: Bool, started: Date, membership: TopicMembership? = nil) {
+        if records.accept(id, saved: saved, started: started, membership: membership) { restartChecks() }
     }
 
     /// A user action gets the next available request slot, even when another
@@ -84,13 +84,14 @@ final class BookmarkStore {
         }
         let result = try await client.save(story, desiredState: desiredState)
         try client.checkSession()
-        confirm(story.short_id, saved: result.saved, merged: result.merged)
+        confirm(story.short_id, saved: result.saved, membership: result.membership)
     }
 
-    func confirm(_ id: String, saved: Bool, merged: Bool?) {
+    func confirm(_ id: String, saved: Bool, membership: TopicMembership?) {
         let now = Date()
         // An absent form supplies a token but cannot rule out a merge.
-        if records.accept(id, saved: saved, started: now, merged: merged != false, source: .confirmation) {
+        if records.accept(id, saved: saved, started: now, membership: membership ?? .merged(count: nil),
+                          source: .confirmation) {
             restartChecks()
         }
         savedStories.confirm(shortID: id, saved: saved)
@@ -100,7 +101,7 @@ final class BookmarkStore {
         let complete = !savedStories.hasMorePages && savedStories.skippedStoryCount == 0
         var changed = false
         for story in page {
-            if records.accept(story.id, saved: true, started: started, merged: story.isMerged) {
+            if records.accept(story.id, saved: true, started: started, membership: story.membership) {
                 changed = true
             }
         }
@@ -131,12 +132,12 @@ final class BookmarkStore {
               let page = lookup.next() {
             let candidate = entry.merged ? nil : story.short_id
             let pagination = await batch.load(page, using: client, candidate: candidate,
-                                              after: reason.date) { [weak self] result, started, retry in
+                                              after: reason.date) { [weak self] result, started in
                 guard let self, self.checks === batch else { return }
                 var changed = false
-                for (id, saved) in result.saved {
-                    if self.records.accept(id, saved: saved, started: started, merged: result.merged.contains(id),
-                                           source: retry ? .followUp : .check(trigger: reason.date)) {
+                for (id, item) in result.byID {
+                    if self.records.accept(id, saved: item.saved, started: started, membership: item.membership,
+                                           source: .check(trigger: reason.date)) {
                         changed = true
                     }
                 }
@@ -150,14 +151,15 @@ final class BookmarkStore {
     }
 
     private enum Source: Equatable {
-        case observation, confirmation, check(trigger: Date), followUp
+        case observation, confirmation, check(trigger: Date)
     }
 
     private struct Entry {
         var state: State
         let started: Date
-        let mergedSince: Date?
-        var merged: Bool { mergedSince != nil }
+        let membership: TopicMembership
+        let membershipSince: Date
+        var merged: Bool { membership.isMerged }
     }
 
     /// A merge marker is evidence that an older answer may be stale, never
@@ -187,16 +189,21 @@ final class BookmarkStore {
         private var completedList: (ids: Set<String>, started: Date)?
         private var cutoffs: [Scope: Date] = [:]
 
-        func newerEntry(_ id: String, saved: Bool, started: Date, merged: Bool?) -> Entry? {
+        func newerEntry(_ id: String, saved: Bool, started: Date, membership: TopicMembership?) -> Entry? {
             let previous = entries[id]
             guard started > (previous?.started ?? .distantPast) else { return nil }
-            let isMerged = merged ?? previous?.merged ?? false
-            let since = isMerged ? previous?.mergedSince ?? started : nil
+            var current = membership ?? previous?.membership ?? .standalone
+            // A secondary row can omit the count. Preserve the last count until
+            // a split or another numbered marker supplies new evidence.
+            if current == .merged(count: nil), let previous, previous.merged {
+                current = previous.membership
+            }
+            let since = previous.flatMap { $0.membership == current ? $0.membershipSince : nil } ?? started
             var state = State(saved)
             if saved, let list = completedList, started <= list.started, !list.ids.contains(id) {
                 state = .unknown
             }
-            return Entry(state: state, started: started, mergedSince: since)
+            return Entry(state: state, started: started, membership: current, membershipSince: since)
         }
 
         mutating func completeSavedList(_ ids: Set<String>, started: Date) {
@@ -233,35 +240,40 @@ final class BookmarkStore {
 
         /// A fact supersedes only an older fact for the same submission. Other
         /// IDs can require verification, but never inherit its saved flag.
-        mutating func accept(_ id: String, saved: Bool, started: Date, merged: Bool?,
+        mutating func accept(_ id: String, saved: Bool, started: Date, membership: TopicMembership?,
                              source: Source = .observation) -> Bool {
-            guard let entry = newerEntry(id, saved: saved, started: started, merged: merged) else { return false }
+            guard let entry = newerEntry(id, saved: saved, started: started, membership: membership) else { return false }
             let previous = entries.updateValue(entry, forKey: id)
             let wasMerged = previous?.merged == true
-            // A follow-up resolves this page without bouncing between two
-            // unrelated topics whose bookmarks legitimately differ.
-            guard source != .followUp, wasMerged || entry.merged else { return false }
-            guard source == .confirmation || wasMerged != entry.merged || previous?.state != entry.state
-            else { return false }
+            guard wasMerged || entry.merged else { return false }
+            let membershipChanged = previous?.membership != entry.membership
+            // A newer answer may repeat this submission's old value but still
+            // contradict the intervening answer that prompted this check.
+            if let previous, source != .confirmation, !membershipChanged, previous.state == entry.state {
+                guard case .conflict = reason(for: previous)?.scope else { return false }
+            }
 
-            guard let since = entry.mergedSince else {
+            guard entry.merged else {
                 // A split can affect the other submissions even when this
                 // submission retained its bookmark.
                 return invalidate(.merged, before: started)
             }
-            // A verification can contradict earlier merged answers, including
-            // a pull to refresh. It cannot make unrelated standalone rows
-            // checked since its trigger stale again.
-            if case .check(let trigger) = source {
-                let conflict = invalidate(.conflict(entry.state), before: started)
-                return invalidate(.discovery(entry.state), before: min(since, trigger)) || conflict
-            }
-            if !wasMerged && (previous != nil || source == .confirmation) {
+            // A new count moves the boundary even when the saved flag agrees.
+            // Ordinary checks spare standalone rows checked since their trigger.
+            let scope: Scope
+            var since = entry.membershipSince
+            if wasMerged && membershipChanged {
+                scope = .merged
+            } else if case .check(let trigger) = source {
+                scope = .conflict(entry.state)
+                since = min(since, trigger)
+            } else if wasMerged {
+                scope = .merged
+            } else if previous != nil || source == .confirmation {
                 return invalidate(.all, before: started)
+            } else {
+                scope = .conflict(entry.state)
             }
-            // A later save can affect a standalone row that predates the first
-            // marker, even when the two initially agreed.
-            let scope: Scope = wasMerged ? .merged : .conflict(entry.state)
             let changed = invalidate(scope, before: started)
             return invalidate(.discovery(entry.state), before: since) || changed
         }
@@ -291,7 +303,7 @@ private final class BookmarkChecks {
     }
 
     func load(_ page: StoryListPage, using client: BookmarkClient, candidate: String?, after cutoff: Date,
-              receive: @escaping @MainActor (StoryListHTMLParser.Bookmarks, Date, Bool) -> Void) async -> Pagination? {
+              receive: @escaping @MainActor (StoryListHTMLParser.Bookmarks, Date) -> Void) async -> Pagination? {
         let previous = pages[page]
         if let previous {
             guard let started = previous.completedRequestStart, started < cutoff else {
@@ -316,8 +328,8 @@ private final class BookmarkChecks {
             do {
                 let result = try await client.load(page)
                 try Task.checkCancellation()
-                if let candidate, result.merged.contains(candidate) { self?.foundCandidate = true }
-                receive(result, started, previous != nil)
+                if let candidate, result.byID[candidate]?.membership.isMerged == true { self?.foundCandidate = true }
+                receive(result, started)
                 self?.pages[page]?.completedRequestStart = started
                 return result.pagination
             } catch {

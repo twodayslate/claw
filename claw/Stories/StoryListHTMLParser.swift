@@ -43,8 +43,15 @@ struct StoryListHTMLParser {
     struct Bookmarks: Sendable {
         let token: String
         let pagination: BookmarkPagination
-        var saved: [String: Bool] = [:]
-        var merged: Set<String> = []
+        struct Item: Sendable {
+            let saved: Bool
+            let membership: TopicMembership
+        }
+        var byID: [String: Item] = [:]
+    }
+
+    private static func membership(of row: Element) throws -> TopicMembership {
+        try TopicMembership(marker: row.select("span.merge").first()?.text())
     }
 
     static func bookmarks(_ html: String, username: String) async throws -> Bookmarks {
@@ -63,11 +70,10 @@ struct StoryListHTMLParser {
             var result = Bookmarks(token: token, pagination: pagination)
             for row in rows {
                 let id = String(row.id().dropFirst("story_".count))
-                if try !row.select("span.merge").isEmpty() { result.merged.insert(id) }
                 guard let form = try row.select("form.saver").first(),
                       let bookmark = try LobstersHTMLParser.bookmark(from: form),
                       bookmark.id == id else { continue }
-                result.saved[id] = bookmark.saved
+                result.byID[id] = .init(saved: bookmark.saved, membership: try membership(of: row))
             }
             return result
         }.value
@@ -181,7 +187,7 @@ struct StoryListHTMLParser {
             user_upvoted: fields.userUpvoted,
             user_saved: element.hasClass("saved"),
             user_hidden: element.hasClass("hidden"),
-            isMerged: try !element.select("span.merge").isEmpty()
+            membership: try membership(of: element)
         )
     }
 }

@@ -22,9 +22,27 @@ struct StorySwipeState: Equatable {
     var requestStartedAt: Date? = nil
 }
 
+/// Lists show a count on a headline and only “merged” on a secondary submission.
+/// Neither identifies the other submissions, which can change independently.
+enum TopicMembership: Codable, Hashable, Sendable {
+    case standalone
+    case merged(count: Int?)
+
+    var isMerged: Bool { self != .standalone }
+
+    init(marker: String?, formCount: Int = 1) {
+        if let marker {
+            let count = marker.split(whereSeparator: \.isWhitespace).first.flatMap { Int($0) }
+            self = .merged(count: count.flatMap { $0 > 1 ? $0 : nil })
+        } else {
+            self = formCount > 1 ? .merged(count: formCount) : .standalone
+        }
+    }
+}
+
 protocol GenericStory: Codable, Hashable, Identifiable {
     var swipeState: StorySwipeState { get }
-    var isMerged: Bool? { get }
+    var membership: TopicMembership? { get }
     var id: String { get }
     var short_id: String { get }
     var short_id_url: String { get }
@@ -45,6 +63,8 @@ protocol GenericStory: Codable, Hashable, Identifiable {
 }
 
 extension GenericStory {
+    var isMerged: Bool? { membership?.isMerged }
+
     var id: String {
         return short_id
     }

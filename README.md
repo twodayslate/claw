@@ -217,8 +217,8 @@ action and looks on neighboring pages if the story moved. For Newest, Claw
 checks the submitter's stories so the website's Last Read divider stays put.
 Lobsters shares a bookmark across submissions in a merged discussion. Claw
 checks each submission separately because a moderator can split the
-discussion later. A merge can affect rows loaded before Claw first saw it.
-Claw rechecks older, conflicting rows and limits background requests so
+discussion later. If the number of merged submissions changes, Claw checks
+older rows that may now share a bookmark. It limits background requests so
 they don't delay your next action. If a row still shows **Save / Unsave**,
 tapping it checks the current action before sending it.
 Discussion bookmarks and Hide refresh their webpage first. Votes reuse the

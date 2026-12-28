@@ -69,7 +69,7 @@ struct NewestStory: GenericStory, Codable, Identifiable, Hashable {
     var user_hidden: Bool? = nil
     var swipeStateRequestStartedAt: Date? = nil
     var listPage: StoryListPage? = nil
-    var isMerged: Bool? = nil
+    var membership: TopicMembership? = nil
 
     var swipeState: StorySwipeState {
         StorySwipeState(upvoted: user_upvoted, saved: user_saved, hidden: user_hidden,

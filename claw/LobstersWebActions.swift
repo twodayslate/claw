@@ -16,7 +16,13 @@ enum LobstersWebActions {
     // The session loads a fresh document before resolving save/hide state.
     const story = document.getElementById('story_' + shortID);
     if (!story) throw new Error('Story not found');
-    if (story.classList.contains(cssClass) === desiredState) return desiredState;
+    // Report the membership of the freshly loaded discussion even on an idempotent retry.
+    const confirmation = {
+      enabled: desiredState,
+      marker: story.querySelector('span.merge')?.textContent ?? null,
+      formCount: story.querySelectorAll('form.saver').length
+    };
+    if (story.classList.contains(cssClass) === desiredState) return confirmation;
     const form = story.querySelector(kind === 'save' ? 'form.saver' : 'form.hider');
     const button = form?.querySelector('[type="submit"]');
     if (!form || !button || button.disabled) throw new Error('Story control unavailable');
@@ -55,7 +61,7 @@ enum LobstersWebActions {
         await new Promise(resolve => setTimeout(resolve, 25));
       }
       if (story.classList.contains(cssClass) !== desiredState) throw new Error('Story action was not confirmed');
-      return desiredState;
+      return confirmation;
     } finally {
       clearTimeout(timer);
       window.fetch = originalFetch;

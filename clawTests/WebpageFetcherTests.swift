@@ -2801,7 +2801,7 @@ extension WebpageFetcherTests {
         profileRow.user_saved = nil
         profileRow.swipeStateRequestStartedAt = nil
         XCTAssertEqual(session.isSaved(profileRow), true)
-        session.bookmarks?.confirm(story.id, saved: false, merged: false)
+        session.bookmarks?.confirm(story.id, saved: false, membership: .standalone)
         XCTAssertFalse(try XCTUnwrap(session.isSaved(story)))
         XCTAssertEqual(peer.isSaved(profileRow), false)
         XCTAssertEqual(session.isSaved(profileRow), false)
@@ -2880,7 +2880,7 @@ extension WebpageFetcherTests {
         let feedOnly = try XCTUnwrap(hottest.items.first { $0.id == "feedonly" })
         let row = try XCTUnwrap(hottest.items.first { $0.id == "ytdoms" })
         XCTAssertEqual(session.isSaved(feedOnly), true)
-        session.bookmarks?.confirm(row.id, saved: true, merged: false)
+        session.bookmarks?.confirm(row.id, saved: true, membership: .standalone)
         html = savedPage(["other", "other"])
         try await saved.load()
         XCTAssertEqual(saved.skippedStoryCount, 1)
@@ -2950,7 +2950,7 @@ extension WebpageFetcherTests {
             let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
             var row = NewestStory.placeholder
             row.short_id = "one"
-            session.bookmarks?.confirm(row.id, saved: true, merged: false)
+            session.bookmarks?.confirm(row.id, saved: true, membership: .standalone)
             let requested = expectation(description: "Saved refresh requested")
             var pending: PendingWebpageURLProtocol?
             PendingWebpageURLProtocol.onLoad = { request in
@@ -2964,7 +2964,7 @@ extension WebpageFetcherTests {
             let load = Task { try await saved.load() }
             await fulfillment(of: [requested], timeout: 5)
             if signOut { await coordinator.didSignOut(source: source) }
-            else { session.bookmarks?.confirm(row.id, saved: false, merged: false) }
+            else { session.bookmarks?.confirm(row.id, saved: false, membership: .standalone) }
             try XCTUnwrap(pending).respond(with: savedPage(["one"]))
             try await load.value
             XCTAssertEqual(session.isSaved(row), signOut ? nil : false)
@@ -3139,7 +3139,7 @@ extension WebpageFetcherTests {
         profileRow.short_id = "ytdoms"
         profileRow.user_saved = nil
         profileRow.swipeStateRequestStartedAt = nil
-        session.bookmarks?.confirm(profileRow.id, saved: true, merged: false)
+        session.bookmarks?.confirm(profileRow.id, saved: true, membership: .standalone)
         let requested = expectation(description: "Footer loads the last page of Saved")
         PendingWebpageURLProtocol.onLoad = { request in
             let path = request.request.url?.path

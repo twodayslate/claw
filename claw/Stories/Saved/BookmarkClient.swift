@@ -33,7 +33,7 @@ struct BookmarkClient {
         while let page = lookup.next() {
             do {
                 let form = try await load(page)
-                if explicit || form.saved[story.id] != nil { return form }
+                if explicit || form.byID[story.id] != nil { return form }
                 lookup.advance(after: page, pagination: form.pagination)
             } catch LobstersPageLoaderError.unsuccessfulStatusCode(404) {
                 // A renamed author invalidates the profile URL. Only an explicit
@@ -49,13 +49,13 @@ struct BookmarkClient {
 
     private struct Response: Decodable { let saved: Bool }
 
-    func save(_ story: NewestStory, desiredState: Bool?) async throws -> (saved: Bool, merged: Bool?) {
+    func save(_ story: NewestStory, desiredState: Bool?) async throws -> (saved: Bool, membership: TopicMembership?) {
         let id = story.id
         guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
             throw SessionError.storyPageUnavailable
         }
         let form = try await form(for: story, explicit: desiredState != nil)
-        guard let desired = desiredState ?? form.saved[id].map({ !$0 }) else {
+        guard let desired = desiredState ?? form.byID[id].map({ !$0.saved }) else {
             throw SessionError.storyPageUnavailable
         }
         try Task.checkCancellation()
@@ -76,7 +76,7 @@ struct BookmarkClient {
             let failure = error is CancellationError ? SessionError.storyActionFailed : error
             throw LobstersSession.SaveFailure(error: failure, desiredState: desired)
         }
-        return (desired, form.saved[id].map { _ in form.merged.contains(id) })
+        return (desired, form.byID[id]?.membership)
     }
 }
 

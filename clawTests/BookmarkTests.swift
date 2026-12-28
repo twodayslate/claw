@@ -8,7 +8,7 @@ private func bookmarkRow(_ id: String, _ source: StoryListPage, merged: Bool = f
     row.short_id = id
     row.listPage = source
     row.submitter_user = "test"
-    row.isMerged = merged
+    row.membership = merged ? .merged(count: 2) : .standalone
     row.user_saved = false
     row.swipeStateRequestStartedAt = Date()
     return row
@@ -22,8 +22,8 @@ private func unrelatedNewestRows() -> [NewestStory] {
     }
 }
 
-private func form(_ id: String, saved: Bool = false, merged: Bool = false) -> String {
-    let marker = merged ? #"<span class="merge">2</span>"# : ""
+private func form(_ id: String, saved: Bool = false, merged: Bool = false, count: Int = 2) -> String {
+    let marker = merged ? #"<span class="merge">\#(count)</span>"# : ""
     return """
     <li id="story_\(id)">\(marker)
     <form class="saver" action="/stories/\(id)/\(saved ? "unsave" : "save")"></form></li>
@@ -117,7 +117,7 @@ extension WebpageFetcherTests {
         for desired in [true, false] {
             var feed = bookmarkRow(profile.id, .hottest(1))
             feed.user_saved = !desired
-            store.confirm(profile.id, saved: desired, merged: false)
+            store.confirm(profile.id, saved: desired, membership: .standalone)
             // This feed request started before the action and completed after it.
             store.observe(feed)
             XCTAssertEqual(store.state(for: feed).value, desired)
@@ -504,6 +504,64 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testExpandingMergeRechecksNewerStandaloneSubmission() async throws {
+        for refreshBeforeSave in [true, false] {
+            try await withBookmarkSession { session, _ in
+                let url = APIConfiguration.shared.hottestWebpageURL()
+                func headline(_ count: Int) throws -> NewestStory {
+                    let html = """
+                    <ol class="stories"><li class="story" data-shortid="lead">
+                      <h2 class="link"><a class="u-url" href="/s/lead">Headline</a></h2>
+                      <span class="merge">\(count)</span></li></ol>
+                    """
+                    let page = try StoryListHTMLParser.parse(html, pageURL: url)
+                        .recordingRequestStarted(at: Date(), page: .hottest(1))
+                    return try XCTUnwrap(page.stories.first)
+                }
+                var lead = try headline(2)
+                await session.refreshBookmark(for: lead)
+                let sub = bookmarkRow("sub", .newest(1))
+                await session.refreshBookmark(for: sub)
+                if refreshBeforeSave {
+                    lead = try headline(3)
+                    await session.refreshBookmark(for: lead)
+                }
+                let site = BookmarkSite { path, saved in
+                    switch path {
+                    case "":
+                        return form("lead", saved: saved, merged: true, count: 3)
+                    case "/~test/stories": return form("sub", saved: saved, merged: true)
+                    default: throw URLError(.badURL)
+                    }
+                }
+                try await session.saveFromList(lead, desiredState: true)
+                XCTAssertNil(session.isSaved(sub))
+                await session.refreshBookmark(for: sub)
+                XCTAssertEqual(session.isSaved(sub), true)
+                XCTAssertEqual(site.paths, ["", "/stories/lead/save", "/~test/stories"])
+            }
+        }
+    }
+
+    @MainActor
+    func testShrinkingMergeInvalidatesOlderMergedRows() {
+        let store = BookmarkStore(username: "alice", pageLoader: .shared)
+        let start = store.savedStories.signedInAt
+        let sub = bookmarkRow("sub", .newest(1), merged: true)
+        store.observe(sub)
+        func observe(_ count: Int?, at offset: TimeInterval) {
+            store.record("lead", saved: false, started: start.addingTimeInterval(offset),
+                         membership: .merged(count: count))
+        }
+        observe(3, at: 1)
+        observe(nil, at: 2)
+        observe(3, at: 3)
+        XCTAssertEqual(store.state(for: sub), .unsaved)
+        observe(2, at: 4)
+        XCTAssertTrue(store.needsRefresh(sub))
+    }
+
+    @MainActor
     func testCheckedHeadlineRevisitsRowsOlderThanTheMerge() async throws {
         try await withBookmarkSession { session, _ in
             var sub = bookmarkRow("sub", .newest(1))
@@ -631,11 +689,49 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testFollowUpRechecksAnExternalReversalAndStopsAtThePageLimit() async throws {
+        for reverseAgain in [false, true] {
+            try await withBookmarkSession { session, _ in
+                let lead = bookmarkRow("lead", .hottest(1), merged: true)
+                let sub = bookmarkRow("sub", .newest(1), merged: true)
+                await session.refreshBookmark(for: lead)
+                await session.refreshBookmark(for: sub)
+                let site = BookmarkSite { path, saved in
+                    switch path {
+                    case "/saved": return self.savedPage([])
+                    case "": return form("lead", saved: saved, merged: true)
+                    case "/~test/stories": return form("sub", saved: saved, merged: true)
+                    default: throw URLError(.badURL)
+                    }
+                }
+                let saved = try XCTUnwrap(session.savedStories(forProfile: "alice"))
+                try await saved.load()
+                await session.refreshBookmark(for: lead)
+                site.saved = true
+                await session.refreshBookmark(for: sub)
+                XCTAssertNil(session.isSaved(lead))
+                site.saved = false
+                await session.refreshBookmark(for: lead)
+                XCTAssertEqual(session.isSaved(lead), false)
+                XCTAssertNil(session.isSaved(sub), "The headline repeated its original value after a conflicting save")
+                site.saved = reverseAgain
+                for _ in 0..<3 {
+                    await session.refreshBookmark(for: sub)
+                    await session.refreshBookmark(for: lead)
+                }
+                XCTAssertEqual(session.isSaved(sub), reverseAgain)
+                XCTAssertEqual(session.isSaved(lead), reverseAgain ? nil : false)
+                XCTAssertEqual(site.paths, ["/saved", "", "/~test/stories", "", "/~test/stories"])
+            }
+        }
+    }
+
+    @MainActor
     func testBookmarkWritePreemptsBackgroundCheckAndAllowsRetry() async throws {
         try await withBookmarkSession(pendingRequests: true) { session, _ in
             let sub = bookmarkRow("sub", .newest(1), merged: true)
             let item = bookmarkRow("item", .hottest(1))
-            session.bookmarks?.confirm("lead", saved: true, merged: true)
+            session.bookmarks?.confirm("lead", saved: true, membership: .merged(count: 2))
             let checking = expectation(description: "Checking a retained row")
             PendingWebpageURLProtocol.onLoad = { request in
                 switch request.request.url?.path {

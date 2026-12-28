@@ -459,6 +459,7 @@ final class LobstersSession: ObservableObject {
                 guard let current = current as? Bool else { throw SessionError.storyPageUnavailable }
                 desired = !current
             }
+            var membership: TopicMembership?
             if interaction == .vote {
                 try await performVoteAction(script: LobstersWebActions.storyVote, shortID: shortID,
                     desiredState: desired, selector: "#story_\(shortID)", generation: generation)
@@ -468,7 +469,13 @@ final class LobstersSession: ObservableObject {
                         LobstersWebActions.storyFormAction,
                         arguments: ["shortID": shortID, "kind": interaction.rawValue,
                                     "cssClass": interaction.cssClass, "desiredState": desired])
-                    guard result as? Bool == desired else { throw SessionError.storyActionFailed }
+                    guard let confirmation = result as? [String: Any],
+                          confirmation["enabled"] as? Bool == desired else { throw SessionError.storyActionFailed }
+                    let marker = confirmation["marker"] as? String
+                    let formCount = confirmation["formCount"] as? Int ?? 0
+                    if marker != nil || formCount > 0 {
+                        membership = TopicMembership(marker: marker, formCount: formCount)
+                    }
                 } catch where interaction == .save && !(error is CancellationError) {
                     guard isCurrentSession(generation) else { throw SessionError.signedOut }
                     // A neutral toggle has a definite target by the time the form is sent.
@@ -484,12 +491,12 @@ final class LobstersSession: ObservableObject {
                 "return document.getElementById('story_' + shortID)?.classList.contains('saved') ?? null;",
                 arguments: ["shortID": shortID]) as? Bool,
                isCurrentSession(generation) {
-                bookmarks?.record(shortID, saved: saved, started: started)
+                bookmarks?.record(shortID, saved: saved, started: started, membership: membership)
             }
             guard isCurrentSession(generation) else { throw SessionError.signedOut }
             let confirmation = StoryInteractionConfirmation(enabled: desired, confirmedAt: Date())
             if interaction == .save {
-                bookmarks?.confirm(shortID, saved: desired, merged: nil)
+                bookmarks?.confirm(shortID, saved: desired, membership: membership)
                 contentRefresher.invalidate()
             } else {
                 try await confirmStoryInteraction(interaction, shortID: shortID, enabled: desired,

@@ -1926,6 +1926,13 @@ class clawTests: XCTestCase {
             XCTAssertEqual(storyClient.completedNavigationCount, completedNavigations,
                            "A completed swipe vote request must keep the loaded page")
 
+            // The discussion form supplies membership even on an idempotent
+            // save. A standalone action must not invalidate unrelated rows.
+            var unrelated = NewestStory.placeholder
+            unrelated.user_saved = false
+            unrelated.membership = .standalone
+            unrelated.swipeStateRequestStartedAt = Date()
+            await session.refreshBookmark(for: unrelated)
             for interaction in [LobstersSession.StoryInteraction.vote, .save, .hide] {
                 // A stale row can request a state the retained webpage already has.
                 // Repeating that request must never reverse the displayed action.
@@ -1933,6 +1940,10 @@ class clawTests: XCTestCase {
                     let confirmed = try await session.performStoryInteraction(interaction, desiredState: desiredState,
                         shortID: fixtureID, commentsURL: storyURL)
                     XCTAssertEqual(confirmed.enabled, desiredState)
+                    if interaction == .save {
+                        XCTAssertEqual(session.isSaved(unrelated), false)
+                        XCTAssertFalse(try XCTUnwrap(session.bookmarks).needsRefresh(unrelated))
+                    }
                     let actualState = try await storyClient.callAsyncJavaScript(
                         "return document.getElementById('story_' + shortID).classList.contains(cssClass);",
                         arguments: ["shortID": fixtureID, "cssClass": interaction.cssClass])
@@ -1964,8 +1975,7 @@ class clawTests: XCTestCase {
                 let result = try await otherClient.callAsyncJavaScript(script,
                     arguments: ["shortID": fixtureID, "kind": interaction.rawValue,
                                 "cssClass": interaction.cssClass, "desiredState": desired])
-                let confirmed = interaction == .vote
-                    ? (result as? [String: Any])?["upvoted"] as? Bool : result as? Bool
+                let confirmed = (result as? [String: Any])?[interaction == .vote ? "upvoted" : "enabled"] as? Bool
                 XCTAssertEqual(confirmed, desired)
                 let persisted = try await persistedState(interaction)
                 XCTAssertEqual(persisted, desired)
@@ -2132,7 +2142,7 @@ class clawTests: XCTestCase {
             for desired in [true, false] {
                 let result = try await client.callAsyncJavaScript(LobstersWebActions.storyFormAction,
                     arguments: ["shortID": storyID, "kind": kind, "cssClass": cssClass, "desiredState": desired])
-                XCTAssertEqual(result as? Bool, desired)
+                XCTAssertEqual((result as? [String: Any])?["enabled"] as? Bool, desired)
                 _ = try await client.load(storyURL)
                 let persisted = try StoryHTMLParser.parse(try await pageHTML(from: client), pageURL: storyURL)
                 XCTAssertEqual(kind == "save" ? persisted.user_saved : persisted.user_hidden, desired)

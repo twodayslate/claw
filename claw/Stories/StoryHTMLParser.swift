@@ -73,12 +73,11 @@ struct StoryHTMLParser {
             return storyID == fields.shortID && parentID == nil
         }
 
-        // A discussion can split later. Only retain the hint that its state
-        // may need to be checked, never a mapping between submissions.
-        let merged = try storyElement.select("form.saver").array().contains {
-            guard let bookmark = try LobstersHTMLParser.bookmark(from: $0) else { return false }
-            return bookmark.id != fields.shortID
+        let marker = try storyElement.select("span.merge").first()?.text()
+        let submissions = try storyElement.select("form.saver").array().compactMap {
+            try LobstersHTMLParser.bookmark(from: $0)?.id
         }
+        let membership = TopicMembership(marker: marker, formCount: Set(submissions + [fields.shortID]).count)
 
         return Story(
             short_id: fields.shortID,
@@ -103,7 +102,7 @@ struct StoryHTMLParser {
             can_comment: canComment,
             user_saved: storyElement.hasClass("saved"),
             user_hidden: storyElement.hasClass("hidden"),
-            isMerged: merged
+            membership: membership
         )
     }
 
