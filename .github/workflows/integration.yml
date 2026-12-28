@@ -147,16 +147,16 @@ jobs:
             git log -1 --format='Subject: %s'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Use configured Xcode
-        uses: maxim-lobanov/setup-xcode@v1
+      - name: Pin Xcode for this job
+        uses: twodayslate/apple-ci/actions/setup-xcode@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
         with:
-          xcode-version: ${{ env.XCODE_VERSION }}
+          version: ${{ env.XCODE_VERSION }}
+          metal: 'true'
 
       - name: Prepare Xcode
         id: xcode
         shell: bash
         run: |
-          xcodebuild -downloadComponent MetalToolchain
           runtime_id="com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS//./-}"
           if ! xcrun simctl list runtimes --json | jq -e --arg id "$runtime_id" \
             'any(.runtimes[]; .isAvailable and .identifier == $id)' >/dev/null; then

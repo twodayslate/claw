@@ -95,11 +95,10 @@ do not block publishing.
 
 ## Validation
 
+The [apple-ci package](https://github.com/twodayslate/apple-ci) tests build numbers, release history, job-local Xcode selection and upload guards. Dependabot groups the pinned actions and reusable validation workflow into one weekly update PR when a new version is available.
+
 ```sh
 actionlint -ignore '^unexpected key "queue" for "concurrency" section\.'
-shellcheck scripts/CI/prepare-xcode.sh
-bash -n scripts/CI/prepare-xcode.sh
-python3 -B -m unittest discover -s scripts/CI/tests -v
 plutil -lint Configuration/TestFlightExportOptions.plist
 ```
 

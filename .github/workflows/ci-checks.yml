@@ -5,7 +5,8 @@ on:
     paths:
       - .github/workflows/**
       - Configuration/TestFlightExportOptions.plist
-      - scripts/CI/**
+      - Configuration/TestFlightSigning.xcconfig
+      - .github/dependabot.yml
   workflow_call:
 
 permissions:
@@ -14,16 +15,6 @@ permissions:
 jobs:
   validate:
     name: Validate release configuration
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Validate workflow and shell scripts
-        run: |
-          # actionlint 1.7.12 predates concurrency.queue (rhysd/actionlint#657).
-          docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color \
-            -ignore '^unexpected key "queue" for "concurrency" section\.'
-          bash -n scripts/CI/prepare-xcode.sh
-          python3 -B -m unittest discover -s scripts/CI/tests -v
-      - name: Validate export options
-        run: python3 -c 'import plistlib; plistlib.load(open("Configuration/TestFlightExportOptions.plist", "rb"))'
+    uses: twodayslate/apple-ci/.github/workflows/validate.yml@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
+    with:
+      check-export: true
