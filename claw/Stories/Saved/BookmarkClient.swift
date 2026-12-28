@@ -10,7 +10,13 @@ struct BookmarkClient {
     let loader: LobstersPageLoader
     let checkSession: () throws -> Void
 
-    func load(_ page: StoryListPage) async throws -> StoryListHTMLParser.Bookmarks {
+    /// Only these facts leave a lookup. Tokens stay with the request that uses them.
+    struct Snapshot {
+        let started: Date
+        let byID: [String: StoryListHTMLParser.Bookmarks.Item]
+    }
+
+    func load(_ page: StoryListPage, receive: (Snapshot) -> Void) async throws -> StoryListHTMLParser.Bookmarks {
         try Task.checkCancellation()
         try checkSession()
         if case .newest = page { throw SessionError.storyPageUnavailable }
@@ -18,21 +24,25 @@ struct BookmarkClient {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue(cookie.requestHeaderValue, forHTTPHeaderField: "Cookie")
         do {
+            let started = Date()
             let list = try await loader.load(request, followRedirects: false)
             let result = try await StoryListHTMLParser.bookmarks(list.html, username: username)
+            try Task.checkCancellation()
             try checkSession()
             guard APIConfiguration.shared.isLobstersURL(url) else { throw SessionError.signedOut }
+            receive(Snapshot(started: started, byID: result.byID))
             return result
         } catch is CancellationError where !Task.isCancelled {
             throw SessionError.storyActionFailed
         }
     }
 
-    private func form(for story: NewestStory, explicit: Bool) async throws -> StoryListHTMLParser.Bookmarks {
+    private func form(for story: NewestStory, explicit: Bool,
+                      receive: (Snapshot) -> Void) async throws -> StoryListHTMLParser.Bookmarks {
         var lookup = BookmarkLookup(story, explicit: explicit)
         while let page = lookup.next() {
             do {
-                let form = try await load(page)
+                let form = try await load(page, receive: receive)
                 if explicit || form.byID[story.id] != nil { return form }
                 lookup.advance(after: page, pagination: form.pagination)
             } catch LobstersPageLoaderError.unsuccessfulStatusCode(404) {
@@ -41,7 +51,7 @@ struct BookmarkClient {
                 guard explicit, case .submitted = page else {
                     throw LobstersPageLoaderError.unsuccessfulStatusCode(404)
                 }
-                return try await load(.hottest(1))
+                return try await load(.hottest(1), receive: receive)
             }
         }
         throw SessionError.storyPageUnavailable
@@ -49,12 +59,15 @@ struct BookmarkClient {
 
     private struct Response: Decodable { let saved: Bool }
 
-    func save(_ story: NewestStory, desiredState: Bool?) async throws -> (saved: Bool, membership: TopicMembership?) {
+    func save(_ story: NewestStory, desiredState: Bool?) async throws -> (saved: Bool, snapshots: [Snapshot]) {
         let id = story.id
         guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
             throw SessionError.storyPageUnavailable
         }
-        let form = try await form(for: story, explicit: desiredState != nil)
+        // Stage every lookup until the POST succeeds. A failed or ambiguous
+        // action must not publish the pre-write state as its result.
+        var snapshots: [Snapshot] = []
+        let form = try await form(for: story, explicit: desiredState != nil) { snapshots.append($0) }
         guard let desired = desiredState ?? form.byID[id].map({ !$0.saved }) else {
             throw SessionError.storyPageUnavailable
         }
@@ -76,7 +89,7 @@ struct BookmarkClient {
             let failure = error is CancellationError ? SessionError.storyActionFailed : error
             throw LobstersSession.SaveFailure(error: failure, desiredState: desired)
         }
-        return (desired, form.byID[id]?.membership)
+        return (desired, snapshots)
     }
 }
 
