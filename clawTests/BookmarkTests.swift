@@ -738,6 +738,126 @@ extension WebpageFetcherTests {
     }
 
     @MainActor
+    func testExplicitNewestBookmarkFollowsSubmitterPaginationAfterMerge() async throws {
+        for desired in [true, false] {
+            try await withBookmarkSession { session, _ in
+                var lead = bookmarkRow("lead", .hottest(1))
+                var sub = bookmarkRow("sub", .newest(2))
+                lead.user_saved = !desired
+                sub.user_saved = !desired
+                for row in [lead, sub] { await session.refreshBookmark(for: row) }
+                let site = BookmarkSite { path, saved in
+                    switch path {
+                    case "/~test/stories": return form("other") + #"<a rel="next" href="/~test/stories/page/2">Next</a>"#
+                    case "/~test/stories/page/2": return form("sub", saved: saved, merged: true, count: nil)
+                    case "": return form("lead", saved: saved, merged: true)
+                    default: throw URLError(.badURL)
+                    }
+                }
+                site.saved = !desired
+                try await session.saveFromList(sub, desiredState: desired)
+                XCTAssertEqual(site.saved, desired)
+                XCTAssertEqual(session.isSaved(sub), desired)
+                XCTAssertNil(session.isSaved(lead), "The submission's marker invalidates its older headline")
+                await session.refreshBookmark(for: lead)
+                XCTAssertEqual(session.isSaved(lead), desired)
+                let action = desired ? "save" : "unsave"
+                XCTAssertEqual(site.paths, ["/~test/stories", "/~test/stories/page/2", "/stories/sub/\(action)", ""])
+            }
+        }
+    }
+
+    @MainActor
+    func testExplicitBookmarkKeepsAuthenticatedTokenAfterOptionalLookupFails() async throws {
+        let failures: [Error] = [404, 500, 502, 503, 504].map(LobstersPageLoaderError.unsuccessfulStatusCode)
+            + [URLError(.timedOut), URLError(.networkConnectionLost)]
+        for failure in failures {
+            for desired in [true, false] {
+                try await withBookmarkSession { session, _ in
+                    let row = bookmarkRow("story", .hottest(1))
+                    var paths = [String]()
+                    WebpageURLProtocol.requestHandler = { request in
+                        let url = try XCTUnwrap(request.url)
+                        let path = url.path.isEmpty ? "/" : url.path
+                        paths.append(path)
+                        let body: String
+                        switch path {
+                        case "/": body = bookmarkPage(form("other"), token: "retained-token")
+                        case "/page/2":
+                            if case LobstersPageLoaderError.unsuccessfulStatusCode(let status) = failure {
+                                return (HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, Data())
+                            }
+                            throw failure
+                        case "/stories/story/save", "/stories/story/unsave":
+                            XCTAssertEqual(request.value(forHTTPHeaderField: "X-CSRF-Token"), "retained-token")
+                            body = #"{"saved":\#(desired)}"#
+                        default: throw URLError(.badURL)
+                        }
+                        return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+                    }
+                    try await session.saveFromList(row, desiredState: desired)
+                    XCTAssertEqual(session.isSaved(row), desired)
+                    let attempts = failure is URLError ? 3 : 1
+                    XCTAssertEqual(paths, ["/"] + Array(repeating: "/page/2", count: attempts) + ["/stories/story/\(desired ? "save" : "unsave")"])
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testOptionalBookmarkLookupStillRejectsUntrustedAndThrottledResponses() async throws {
+        for status in [302, 401, 403, 429, 200, URLError.cancelled.rawValue] {
+            try await withBookmarkSession { session, _ in
+                let row = bookmarkRow("story", .hottest(1))
+                var paths = [String]()
+                WebpageURLProtocol.requestHandler = { request in
+                    let url = try XCTUnwrap(request.url)
+                    let path = url.path.isEmpty ? "/" : url.path
+                    paths.append(path)
+                    XCTAssertEqual(request.httpMethod, "GET")
+                    if path == "/page/2", status == URLError.cancelled.rawValue { throw URLError(.cancelled) }
+                    let body = bookmarkPage(form("other"), username: path == "/" ? "alice" : "bob")
+                    return (HTTPURLResponse(url: url, statusCode: path == "/" ? 200 : status, httpVersion: nil,
+                        headerFields: ["Retry-After": "60"])!, Data(body.utf8))
+                }
+                do {
+                    try await session.saveFromList(row, desiredState: true)
+                    XCTFail("The optional lookup no longer verifies the account or permits a write")
+                } catch is LobstersPageLoaderError {}
+                catch LobstersSession.SessionError.storyActionFailed {
+                    XCTAssertEqual(status, URLError.cancelled.rawValue)
+                }
+                XCTAssertEqual(paths, ["/", "/page/2"])
+                XCTAssertEqual(session.isSaved(row), false)
+            }
+        }
+    }
+
+    @MainActor
+    func testBookmarkLookupCannotUseFallbackWithoutAnAuthenticatedExplicitTarget() async throws {
+        for desired: Bool? in [nil, true] {
+            try await withBookmarkSession { session, _ in
+                let row = bookmarkRow("story", .hottest(1))
+                var paths = [String]()
+                WebpageURLProtocol.requestHandler = { request in
+                    let url = try XCTUnwrap(request.url)
+                    paths.append(url.path)
+                    XCTAssertEqual(request.httpMethod, "GET")
+                    let body = bookmarkPage(form("other"))
+                    let status = url.path == "/page/2" || desired != nil ? 500 : 200
+                    return (HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+                }
+                do {
+                    try await session.saveFromList(row, desiredState: desired)
+                    XCTFail("A missing target or initial token cannot authorize the action")
+                } catch LobstersPageLoaderError.unsuccessfulStatusCode(500) {}
+                XCTAssertEqual(paths, desired == nil ? ["", "/page/2"] : [""])
+                XCTAssertEqual(session.isSaved(row), false)
+            }
+        }
+    }
+
+    @MainActor
     func testMergedAnswersFromOneRequestAreIndependentOfRowOrder() {
         for savedFirst in [true, false] {
             let store = BookmarkStore(username: "alice", pageLoader: .shared)

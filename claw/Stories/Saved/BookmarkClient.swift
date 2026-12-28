@@ -49,9 +49,8 @@ struct BookmarkClient {
                     // The token is usable even if the row moved. Check the
                     // neighboring pages for the submission's actual marker.
                     fallback = form
-                } else {
-                    lookup.advance(after: page, pagination: form.pagination)
                 }
+                lookup.advance(after: page, pagination: form.pagination)
             } catch LobstersPageLoaderError.unsuccessfulStatusCode(404) {
                 if fallback != nil { continue }
                 // A renamed author invalidates the profile URL. Only an explicit
@@ -60,10 +59,28 @@ struct BookmarkClient {
                     throw LobstersPageLoaderError.unsuccessfulStatusCode(404)
                 }
                 return try await load(.hottest(1), receive: receive)
+            } catch {
+                // Optional lookups can fail after a verified page supplied a
+                // token. The requested state and account are checked before POST.
+                guard fallback != nil, Self.isTransientLookupFailure(error) else { throw error }
             }
         }
         if let fallback { return fallback }
         throw SessionError.storyPageUnavailable
+    }
+
+    private static func isTransientLookupFailure(_ error: Error) -> Bool {
+        if case LobstersPageLoaderError.unsuccessfulStatusCode(let code) = error {
+            return (500..<600).contains(code)
+        }
+        guard let error = error as? URLError else { return false }
+        switch error.code {
+        case .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
+             .dnsLookupFailed, .notConnectedToInternet:
+            return true
+        default:
+            return false
+        }
     }
 
     private struct Response: Decodable { let saved: Bool }

@@ -214,7 +214,9 @@ use the current Lobsters webpage controls. Sharing and collapsing work signed ou
 List bookmarks use the website's authenticated save action without opening
 the discussion. If a story moves in a ranked list, Claw looks on neighboring
 pages. A missing row alone leaves unrelated bookmarks unchanged. For Newest,
-Claw checks the submitter's stories so the website's Last Read divider stays put.
+Claw checks the submitter's paginated stories so the website's Last Read divider
+stays put. Once Claw has an authenticated token, an explicit Save or Unsave can
+still finish if an optional page lookup temporarily fails.
 Lobsters shares a bookmark across submissions in a merged discussion.
 Claw tracks the bookmark and the merge marker separately so a delayed feed
 can report a merge without undoing a confirmed save.
