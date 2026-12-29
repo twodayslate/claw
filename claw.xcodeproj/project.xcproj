@@ -181,10 +181,6 @@
           "package": "SwiftSoup",
           "product-name": "SwiftSoup",
           "build-phase": { "build-phase": "frameworks" },
-        }, {
-          "package": "SwiftSoup",
-          "product-name": "SwiftSoup",
-          "build-phase": { "build-phase": "frameworks" },
         },
       ],
       "build-settings": {
@@ -287,10 +283,6 @@
       ],
       "package-product-members": [
         {
-          "package": "SwiftSoup",
-          "product-name": "SwiftSoup",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
           "package": "SwiftSoup",
           "product-name": "SwiftSoup",
           "build-phase": { "build-phase": "frameworks" },
