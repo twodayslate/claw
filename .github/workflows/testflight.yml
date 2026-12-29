@@ -24,7 +24,7 @@ jobs:
     name: Publish to TestFlight
     needs: validate
     if: >-
-      github.ref_name == github.event.repository.default_branch &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: xcode-27
     timeout-minutes: 60
@@ -59,9 +59,7 @@ jobs:
 
       - name: Generate TestFlight release notes
         id: release-notes
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/CI/testflight_notes.py
+        uses: twodayslate/apple-ci/actions/testflight-notes@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
 
       - name: Save TestFlight release notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -72,16 +70,12 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      - name: Use configured Xcode
-        id: xcode
-        uses: maxim-lobanov/setup-xcode@1242409711ff5721add51979e9e11e23ebb7e5a4 # v1
+      - name: Pin Xcode for this job
+        uses: twodayslate/apple-ci/actions/setup-xcode@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
         with:
-          xcode-version: ${{ env.XCODE_VERSION }}
-
-      - name: Prepare Xcode
-        env:
-          XCODE_APP_PATH: ${{ steps.xcode.outputs.path }}
-        run: bash scripts/CI/prepare-xcode.sh
+          version: ${{ env.XCODE_VERSION }}
+          platforms: iOS
+          metal: 'true'
 
       - name: Import distribution certificate
         uses: Apple-Actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7
@@ -123,7 +117,6 @@ jobs:
 
       - name: Set TestFlight build number
         id: release
-        shell: bash
         timeout-minutes: 5
         env:
           ASC_BYPASS_KEYCHAIN: "1"
@@ -132,18 +125,9 @@ jobs:
           ASC_ISSUER_ID: ${{ env.APPSTORE_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
           ASC_TIMEOUT: 4m
-        run: |
-          # Include processed and in-flight uploads, even when retrying an older run.
-          # Advance the first component to keep a whole-number build above either.
-          number="$(
-            asc builds next-build-number --app "$APPSTORE_APP_ID" --platform IOS --output json |
-              python3 -c 'import json, sys; latest = json.load(sys.stdin)["latestObservedBuildNumber"]; print(max(1000, int(latest.split(".")[0]) if latest else 0) + 1)'
-          )"
-          if ((number > 9999)); then
-            echo "::error::TestFlight build number range exhausted; update the build numbering strategy."
-            exit 1
-          fi
-          echo "build_number=$number" >> "$GITHUB_OUTPUT"
+        uses: twodayslate/apple-ci/actions/build-number@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
+        with:
+          check-store: 'true'
 
       - name: Build signed IPA
         id: signed-build
@@ -162,16 +146,15 @@ jobs:
           output-formatter: ""
 
       - name: Upload app to TestFlight
-        uses: Apple-Actions/upload-testflight-build@665328adbecbc3ad929d3da710696d928b8a7ba9 # v5
+        uses: twodayslate/apple-ci/actions/publish-testflight@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
         with:
+          allow-dispatch: 'true'
           app-path: ${{ steps.signed-build.outputs.ipa-path }}
           issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
           api-key-id: ${{ env.APPSTORE_API_KEY_ID }}
           api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
           release-notes: ${{ steps.release-notes.outputs.notes }}
           # Info.plist declares encryption compliance; a duplicate API update fails.
-          wait-for-processing: "true"
-          backend: appstore-api
           groups: App Store Connect Users
 
       - name: Upload release logs

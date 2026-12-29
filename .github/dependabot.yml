@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      apple-ci:
+        patterns:
+          - "twodayslate/apple-ci*"
+      other-actions:
+        patterns:
+          - "*"
