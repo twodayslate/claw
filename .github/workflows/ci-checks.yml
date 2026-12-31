@@ -15,6 +15,6 @@ permissions:
 jobs:
   validate:
     name: Validate release configuration
-    uses: twodayslate/apple-ci/.github/workflows/validate.yml@92a72a9b295fc6ecaf822122e3f4d404b280d1d2 # shared archive actions
+    uses: twodayslate/apple-ci/.github/workflows/validate.yml@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
     with:
       check-export: true

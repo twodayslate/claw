@@ -59,7 +59,7 @@ jobs:
 
       - name: Generate TestFlight release notes
         id: release-notes
-        uses: twodayslate/apple-ci/actions/testflight-notes@92a72a9b295fc6ecaf822122e3f4d404b280d1d2 # shared archive actions
+        uses: twodayslate/apple-ci/actions/testflight-notes@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
 
       - name: Save TestFlight release notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -71,7 +71,7 @@ jobs:
           overwrite: true
 
       - name: Pin Xcode for this job
-        uses: twodayslate/apple-ci/actions/setup-xcode@92a72a9b295fc6ecaf822122e3f4d404b280d1d2 # shared archive actions
+        uses: twodayslate/apple-ci/actions/setup-xcode@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           version: ${{ env.XCODE_VERSION }}
           platforms: iOS
@@ -79,7 +79,7 @@ jobs:
 
       - name: Download app provisioning profile
         id: app-profile
-        uses: twodayslate/apple-ci/actions/download-profiles@92a72a9b295fc6ecaf822122e3f4d404b280d1d2 # shared archive actions
+        uses: twodayslate/apple-ci/actions/download-profiles@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           bundle-id: com.twodayslate.claw
           issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
@@ -88,7 +88,7 @@ jobs:
 
       - name: Download widget provisioning profile
         id: widget-profile
-        uses: twodayslate/apple-ci/actions/download-profiles@92a72a9b295fc6ecaf822122e3f4d404b280d1d2 # shared archive actions
+        uses: twodayslate/apple-ci/actions/download-profiles@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           bundle-id: com.twodayslate.claw.hottest-widget
           issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
@@ -97,7 +97,7 @@ jobs:
 
       - name: Download action extension provisioning profile
         id: action-profile
-        uses: twodayslate/apple-ci/actions/download-profiles@92a72a9b295fc6ecaf822122e3f4d404b280d1d2 # shared archive actions
+        uses: twodayslate/apple-ci/actions/download-profiles@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           bundle-id: com.twodayslate.claw.opener-action
           issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
@@ -119,13 +119,13 @@ jobs:
           ASC_ISSUER_ID: ${{ env.APPSTORE_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
           ASC_TIMEOUT: 4m
-        uses: twodayslate/apple-ci/actions/build-number@92a72a9b295fc6ecaf822122e3f4d404b280d1d2 # shared archive actions
+        uses: twodayslate/apple-ci/actions/build-number@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           check-store: 'true'
 
       - name: Build signed IPA
         id: signed-build
-        uses: twodayslate/apple-ci/actions/archive-testflight@92a72a9b295fc6ecaf822122e3f4d404b280d1d2 # shared archive actions
+        uses: twodayslate/apple-ci/actions/archive-testflight@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           project: claw.xcodeproj
           scheme: claw
@@ -140,7 +140,7 @@ jobs:
             ${{ steps.action-profile.outputs.directory }}
 
       - name: Upload app to TestFlight
-        uses: twodayslate/apple-ci/actions/publish-testflight@92a72a9b295fc6ecaf822122e3f4d404b280d1d2 # shared archive actions
+        uses: twodayslate/apple-ci/actions/publish-testflight@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           allow-dispatch: 'true'
           app-path: ${{ steps.signed-build.outputs.ipa-path }}
