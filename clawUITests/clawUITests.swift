@@ -312,7 +312,7 @@ class clawUITests: XCTestCase {
             "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
         ]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         let layout = app.segmentedControls["story-layout"]
         for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
         layout.buttons["Default"].tap()
@@ -388,7 +388,7 @@ class clawUITests: XCTestCase {
             "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
         ]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         let layout = app.segmentedControls["story-layout"]
         for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
         layout.buttons["Default"].tap()
@@ -460,7 +460,7 @@ class clawUITests: XCTestCase {
             "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
         ]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         let layout = app.segmentedControls["story-layout"]
         for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
         layout.buttons["Default"].tap()
@@ -527,7 +527,7 @@ class clawUITests: XCTestCase {
             "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"
         ]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         // Keep both feeds loaded, as in the regression where their background
         // refresh delayed the story reload after an otherwise completed swipe.
         for tab in ["Hottest", "Newest"] {
@@ -614,7 +614,7 @@ class clawUITests: XCTestCase {
                     format: "identifier BEGINSWITH 'story-row-' AND identifier != 'story-row-bmqi6l'")).firstMatch
                 XCTAssertTrue(loadedStory.waitForExistence(timeout: 30))
             }
-            signInToLocalLobstersIfNeeded(app)
+            try signInToLocalLobstersIfNeeded(app)
             selectTab("Hottest", in: app)
             let row = app.descendants(matching: .any).matching(identifier: "story-row-\(storyID)")
                 .matching(NSPredicate(format: "label == %@", voteFixtureTitle)).firstMatch
@@ -743,7 +743,7 @@ class clawUITests: XCTestCase {
         app.launchArguments += ["-tabBarMinimizePreference", "never",
             "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         let layout = app.segmentedControls["story-layout"]
         for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
         layout.buttons["Default"].tap()
@@ -818,7 +818,7 @@ class clawUITests: XCTestCase {
         _ = try storyActionState(saved: true, hidden: false)
         app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         openSavedStories(in: app)
         let profile = app.navigationBars["test"]
         let scrollView = app.scrollViews["user-profile-scroll"].firstMatch
@@ -896,7 +896,7 @@ class clawUITests: XCTestCase {
         app.launchArguments += ["-tabBarMinimizePreference", "never",
             "-swipe.stories.right.short", "vote", "-swipe.stories.right.long", "none"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         let layout = app.segmentedControls["story-layout"]
         for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
         layout.buttons["Default"].tap()
@@ -966,7 +966,7 @@ class clawUITests: XCTestCase {
         app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
         app.launch()
         let username = initial.username
-        signInToLocalLobstersIfNeeded(app, username: username)
+        try signInToLocalLobstersIfNeeded(app, username: username)
         openSavedStories(in: app, username: username)
         let first = app.staticTexts.matching(identifier: "story-row-\(initial.firstID)")
             .matching(NSPredicate(format: "label == %@", initial.firstTitle)).firstMatch
@@ -1020,7 +1020,7 @@ class clawUITests: XCTestCase {
         _ = try storyActionState(saved: false, hidden: false, filtered: false, storyID: id)
         app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         selectTab("Hottest", in: app)
         let row = app.staticTexts.matching(identifier: "story-row-\(id)")
             .matching(NSPredicate(format: "label == %@", "Claw native link target")).firstMatch
@@ -1058,7 +1058,7 @@ class clawUITests: XCTestCase {
         app.launchArguments += ["-clawUITestBaseURL", base.absoluteString, "-tabBarMinimizePreference", "never",
                                 "-swipe.stories.right.short", "hide", "-swipe.stories.right.long", "none"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~test")))
         XCTAssertTrue(app.navigationBars["test"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
@@ -1109,7 +1109,7 @@ class clawUITests: XCTestCase {
         _ = try storyActionState(saved: true, hidden: false, filtered: false, storyID: "lnktgt")
         app.launchArguments += ["-tabBarMinimizePreference", "never"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         openSavedStories(in: app)
         let row = app.staticTexts["story-row-lnktgt"].firstMatch
         let newRow = app.staticTexts["story-row-\(try localStoryID())"].firstMatch
@@ -1139,7 +1139,7 @@ class clawUITests: XCTestCase {
         _ = try storyActionState(saved: true, hidden: false, filtered: false)
         app.launchArguments += ["-tabBarMinimizePreference", "never", "-contentViewSelection", "Hottest"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         openSavedStories(in: app)
         let row = app.staticTexts["story-row-\(storyID)"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20))
@@ -1173,7 +1173,7 @@ class clawUITests: XCTestCase {
         let app = configuredApplication()
         app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
         XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
@@ -1199,7 +1199,7 @@ class clawUITests: XCTestCase {
         // profile resolves its neutral action from the authenticated form.
         app.launchArguments += ["-clawUITestBaseURL", base.absoluteString, "-contentViewSelection", "Settings"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~System")))
         XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
@@ -1223,14 +1223,18 @@ class clawUITests: XCTestCase {
     func testFailedSaveOffersRetryAndKeepsBookmarkUnchanged() throws {
         let app = configuredApplication()
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         // This local fixture has a readable story but no usable save form.
         try openLocalStory("errcmt", in: app)
         let commentsError = app.alerts["Error!"]
         XCTAssertTrue(commentsError.waitForExistence(timeout: 20))
         commentsError.buttons["Okay"].tap()
         let bookmark = app.buttons["story-save-errcmt"].firstMatch
-        waitForLabel("Save", on: bookmark)
+        // A story loaded before account restoration can have unknown bookmark
+        // state. Neither valid starting label should become a confirmed Unsave
+        // when this malformed fixture rejects both Save and Retry.
+        let unsavedLabels = ["Save", "Save / Unsave"]
+        waitForLabel(unsavedLabels, on: bookmark)
         bookmark.tap()
         let failure = app.alerts["Couldn’t Update Saved Stories"]
         XCTAssertTrue(failure.waitForExistence(timeout: 20))
@@ -1238,7 +1242,7 @@ class clawUITests: XCTestCase {
         failure.buttons["Retry"].tap()
         XCTAssertTrue(failure.waitForExistence(timeout: 20))
         failure.buttons["Cancel"].tap()
-        waitForLabel("Save", on: bookmark)
+        waitForLabel(unsavedLabels, on: bookmark)
     }
 
     func testStorySaveAndUnhideAfterAnotherClientChangesState() throws {
@@ -1255,7 +1259,7 @@ class clawUITests: XCTestCase {
         app.launchArguments += ["-tabBarMinimizePreference", "never",
             "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         let layout = app.segmentedControls["story-layout"]
         for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
         layout.buttons["Default"].tap()
@@ -1381,7 +1385,7 @@ class clawUITests: XCTestCase {
             _ = try self.feedSwipeVoteFixture(blocked: false, upvoted: originalVote.upvoted)
         }
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         let layout = app.segmentedControls["story-layout"]
         for _ in 0..<6 where !layout.isHittable { app.swipeDown() }
         layout.buttons["Default"].tap()
@@ -1414,7 +1418,9 @@ class clawUITests: XCTestCase {
             XCTFail("Save action did not become available")
         }
         reveal()
-        XCTAssertEqual(save.label, "Save")
+        // The server is unsaved; the native row may predate account restoration.
+        // The action must confirm Save from either known or unknown state.
+        waitForLabel(["Save", "Save / Unsave"], on: save)
         // Fail only native reads. Save still uses the real authenticated webpage.
         try setStoryActionSnapshotHeld(true, failRequests: true)
         save.tap()
@@ -1454,7 +1460,7 @@ class clawUITests: XCTestCase {
             "-swipe.stories.left.short", "save", "-swipe.stories.left.long", "hide"
         ]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         let storyID = try localStoryID()
         try openLocalStory(storyID, in: app)
         let votes = app.buttons.matching(identifier: "story-vote-\(storyID)")
@@ -1560,7 +1566,7 @@ class clawUITests: XCTestCase {
         ]
         app.launchArguments += ["-tabBarMinimizePreference", "never"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         let storyID = try localStoryID()
         try openLocalStory(storyID, in: app)
         let header = app.descendants(matching: .any)["story-title-\(storyID)"]
@@ -1594,7 +1600,7 @@ class clawUITests: XCTestCase {
             "-swipe.comments.left.short", "reply", "-swipe.comments.left.long", "none"
         ]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         selectTab("Newest", in: app)
         let fixture = app.staticTexts["Claw Parser Compatibility Fixture"]
         for _ in 0..<8 where !fixture.isHittable { app.swipeUp() }
@@ -1621,7 +1627,7 @@ class clawUITests: XCTestCase {
         ]
         app.launchArguments += ["-tabBarMinimizePreference", "never"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         selectTab("Newest", in: app)
         let fixture = app.staticTexts["Claw Parser Compatibility Fixture"]
         for _ in 0..<8 where !fixture.isHittable { app.swipeUp() }
@@ -1825,7 +1831,7 @@ class clawUITests: XCTestCase {
         let app = configuredApplication()
         app.launchArguments += ["-contentViewSelection", "Hottest"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         selectTab("Hottest", in: app)
         let row = app.staticTexts["story-row-split1"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30))
@@ -2148,7 +2154,7 @@ class clawUITests: XCTestCase {
         let app = configuredApplication()
         app.launchArguments += ["-contentViewSelection", "Hottest"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         selectTab("Hottest", in: app)
         let row = app.staticTexts["story-row-split3"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30))
@@ -2513,7 +2519,7 @@ class clawUITests: XCTestCase {
         let app = configuredApplication()
         app.launch()
 
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         app.terminate()
 
         let storyID = try localStoryID()
@@ -2577,7 +2583,7 @@ class clawUITests: XCTestCase {
         let app = configuredApplication()
         app.launchArguments += ["-contentViewSelection", "Settings"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         let account = app.buttons["lobsters-account-profile"]
         XCTAssertTrue(account.waitForExistence(timeout: 10))
         account.tap()
@@ -2727,7 +2733,7 @@ class clawUITests: XCTestCase {
         let app = configuredApplication()
         app.launch()
 
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
 
         let profileLink = app.buttons["lobsters-account-profile"]
         XCTAssertTrue(
@@ -2880,7 +2886,7 @@ class clawUITests: XCTestCase {
         _ = try localBaseURL()
         let app = configuredApplication()
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         selectTab("Newest", in: app)
 
         let fixture = app.staticTexts.matching(NSPredicate(
@@ -3030,7 +3036,7 @@ class clawUITests: XCTestCase {
         try requireCommentFixture()
         let app = commentFixtureApplication()
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         selectTab("Newest", in: app)
         let story = app.staticTexts["Claw comment depth regression fixture"]
         XCTAssertTrue(story.waitForExistence(timeout: 10))
@@ -3273,7 +3279,7 @@ class clawUITests: XCTestCase {
         let app = configuredApplication()
         app.launchArguments += ["-linkPeekEnabled", "YES"]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         try openLocalStory("lnksrc", in: app)
         let card = app.buttons["link-card-/s/lnktgt"]
         XCTAssertTrue(card.waitForExistence(timeout: 30))
@@ -3521,32 +3527,102 @@ class clawUITests: XCTestCase {
         }
     }
 
-    private func signInToLocalLobstersIfNeeded(_ app: XCUIApplication, username: String = "test") {
+    private struct LocalAccountSetupError: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    private func waitForLocalAccountSetup(
+        _ message: String,
+        in app: XCUIApplication,
+        timeout: TimeInterval = 60,
+        condition: @escaping () -> Bool
+    ) throws {
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in condition() },
+            object: nil
+        )
+        guard XCTWaiter.wait(for: [ready], timeout: timeout) == .completed else {
+            // Throw instead of aborting an async test through XCTAssert. That
+            // lets XCTest report the setup failure without exiting its runner.
+            throw LocalAccountSetupError(description: "\(message)\n\(app.debugDescription)")
+        }
+    }
+
+    private func signInToLocalLobstersIfNeeded(
+        _ app: XCUIApplication,
+        username: String = "test"
+    ) throws {
         selectTab("Settings", in: app)
 
-        let signedInControl = app.buttons["Submit a Story"]
+        let accountSection = app.staticTexts["Lobsters Account · Beta"]
+        let account = app.buttons["lobsters-account-profile"]
+        let signOutButton = app.buttons["Sign Out"]
         let signInButton = app.buttons["Sign In to Lobsters"]
         let settingsList = app.collectionViews.firstMatch
-        XCTAssertTrue(settingsList.waitForExistence(timeout: 5))
-        for _ in 0..<4 where !signedInControl.exists && !signInButton.exists {
+        try waitForLocalAccountSetup("Settings did not become available.", in: app, timeout: 15) {
+            settingsList.exists
+        }
+        // Stop at the account section even while session validation is busy,
+        // rather than scrolling past its temporarily absent buttons.
+        for _ in 0..<4 where !(accountSection.exists && accountSection.isHittable) {
             settingsList.swipeUp()
         }
 
-        if signedInControl.exists {
-            if app.staticTexts["Signed in as \(username)"].exists { return }
-            app.buttons["Sign Out"].tap()
-            XCTAssertTrue(signInButton.waitForExistence(timeout: 20))
+        let signedOutReady = {
+            signInButton.exists && signInButton.isEnabled && !account.exists
+        }
+        let signedInReady = {
+            account.exists && signOutButton.exists && signOutButton.isEnabled
+        }
+        // Account transitions include several separate WebKit operations with
+        // 15-second deadlines, plus cookie cleanup. Poll the completed state
+        // with room for a busy runner; successful transitions return early.
+        try waitForLocalAccountSetup("The local account did not become ready.", in: app) {
+            signedOutReady() || signedInReady()
+        }
+        if signedInReady() {
+            if account.staticTexts["Signed in as \(username)"].exists { return }
+            try waitForLocalAccountSetup("Sign Out did not become actionable.", in: app) {
+                signOutButton.isHittable && signOutButton.isEnabled
+            }
+            signOutButton.tap()
+            try waitForLocalAccountSetup(
+                "Sign-out did not finish before switching to \(username).", in: app
+            ) {
+                signedOutReady()
+            }
         }
 
-        XCTAssertTrue(
-            signInButton.waitForExistence(timeout: 5),
-            "The local Lobsters login control did not become available."
-        )
+        // A webpage logout failure can leave Claw signed out with a warning
+        // covering Sign In. Handle that completed transition before requiring
+        // the control to be hittable, and preserve the warning in diagnostics.
+        let alert = app.alerts.firstMatch
+        try waitForLocalAccountSetup("The local login control did not become available.", in: app) {
+            alert.exists || (signedOutReady() && signInButton.isHittable)
+        }
+        if alert.exists {
+            let warning = alert.staticTexts.matching(NSPredicate(
+                format: "label BEGINSWITH %@",
+                "You were signed out of Claw, but Lobsters could not confirm its webpage logout:"
+            )).firstMatch
+            guard signedOutReady(), alert.label == "Lobsters Error", warning.exists else {
+                throw LocalAccountSetupError(description: "Unexpected alert during local login setup.\n\(app.debugDescription)")
+            }
+            let diagnostic = XCTAttachment(string: alert.debugDescription)
+            diagnostic.name = "Completed sign-out webpage warning"
+            diagnostic.lifetime = .keepAlways
+            add(diagnostic)
+            let dismissButton = alert.buttons["OK"]
+            try waitForLocalAccountSetup("The sign-out warning could not be dismissed.", in: app, timeout: 15) {
+                dismissButton.exists && dismissButton.isEnabled && dismissButton.isHittable
+            }
+            dismissButton.tap()
+        }
+        try waitForLocalAccountSetup("The local login control did not become actionable.", in: app) {
+            !alert.exists && signedOutReady() && signInButton.isHittable
+        }
         signInButton.tap()
-
         let webView = app.webViews.firstMatch
-        XCTAssertTrue(webView.waitForExistence(timeout: 15))
-
         let usernameField = webView.descendants(matching: .textField)
             .matching(
                 NSPredicate(
@@ -3554,23 +3630,25 @@ class clawUITests: XCTestCase {
                 )
             )
             .firstMatch
-        XCTAssertTrue(usernameField.waitForExistence(timeout: 15))
+        try waitForLocalAccountSetup("The local login form did not become ready.", in: app) {
+            usernameField.exists && usernameField.isEnabled && usernameField.isHittable
+        }
         usernameField.tap()
         usernameField.typeText(username)
 
         let passwordField = webView.secureTextFields.firstMatch
-        XCTAssertTrue(passwordField.waitForExistence(timeout: 5))
+        try waitForLocalAccountSetup("The local password field did not become ready.", in: app, timeout: 15) {
+            passwordField.exists && passwordField.isEnabled && passwordField.isHittable
+        }
         passwordField.tap()
         passwordField.typeText("test")
+        // Submit from the focused field so keyboard dismissal cannot move the
+        // Login button between its accessibility snapshot and the tap.
+        passwordField.typeText(XCUIKeyboardKey.return.rawValue)
 
-        let loginButton = webView.buttons["Login"]
-        XCTAssertTrue(loginButton.waitForExistence(timeout: 5))
-        loginButton.tap()
-
-        XCTAssertTrue(
-            signedInControl.waitForExistence(timeout: 20),
-            "The local test account did not finish signing in."
-        )
+        try waitForLocalAccountSetup("The local account \(username) did not finish signing in.", in: app) {
+            signedInReady() && account.staticTexts["Signed in as \(username)"].exists
+        }
     }
 
     private func selectTab(_ label: String, in app: XCUIApplication) {
@@ -3655,16 +3733,24 @@ class clawUITests: XCTestCase {
         on element: XCUIElement,
         timeout: TimeInterval = 20
     ) {
+        waitForLabel([label], on: element, timeout: timeout)
+    }
+
+    private func waitForLabel(
+        _ labels: [String],
+        on element: XCUIElement,
+        timeout: TimeInterval = 20
+    ) {
         // For vote controls, also wait for server confirmation to re-enable
         // the control before attempting the opposite vote.
         let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label == %@ AND enabled == true", label),
+            predicate: NSPredicate(format: "label IN %@ AND enabled == true", labels),
             object: element
         )
         XCTAssertEqual(
             XCTWaiter.wait(for: [expectation], timeout: timeout),
             .completed,
-            "Expected \(element.identifier) to become “\(label)” and be enabled."
+            "Expected \(element.identifier) to have one of \(labels) and be enabled."
         )
     }
 
@@ -3687,7 +3773,7 @@ extension clawUITests {
         let app = configuredApplication()
         app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
         app.launch()
-        signInToLocalLobstersIfNeeded(app, username: "profile_moderator")
+        try signInToLocalLobstersIfNeeded(app, username: "profile_moderator")
         app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~profile_moderator")))
         XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
         let scrollView = app.scrollViews.firstMatch
@@ -3739,7 +3825,7 @@ extension clawUITests {
         let app = configuredApplication()
         app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
         app.launch()
-        signInToLocalLobstersIfNeeded(app, username: "profile_moderator")
+        try signInToLocalLobstersIfNeeded(app, username: "profile_moderator")
         // The link presents a profile independently of the Settings account row.
         app.open(try XCTUnwrap(URL(string: "claw://open?url=\(base.absoluteString)/~profile_moderator")))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Active moderator"))
@@ -3782,7 +3868,7 @@ extension clawUITests {
         let app = configuredApplication()
         app.launchArguments += ["-clawUITestBaseURL", base.absoluteString]
         app.launch()
-        signInToLocalLobstersIfNeeded(app)
+        try signInToLocalLobstersIfNeeded(app)
         app.buttons["lobsters-account-profile"].tap()
         XCTAssertTrue(app.staticTexts["Status"].waitForExistence(timeout: 20))
         captureProfile("After - Own profile", app: app)
