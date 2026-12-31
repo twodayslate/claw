@@ -3563,7 +3563,7 @@ class clawUITests: XCTestCase {
         }
 
         let signedOutReady = {
-            signInButton.exists && signInButton.isEnabled && signInButton.isHittable
+            signInButton.exists && signInButton.isEnabled && !account.exists
         }
         let signedInReady = {
             account.exists && signOutButton.exists && signOutButton.isEnabled
@@ -3583,10 +3583,38 @@ class clawUITests: XCTestCase {
             try waitForLocalAccountSetup(
                 "Sign-out did not finish before switching to \(username).", in: app
             ) {
-                signedOutReady() && !account.exists
+                signedOutReady()
             }
         }
 
+        // A webpage logout failure can leave Claw signed out with a warning
+        // covering Sign In. Handle that completed transition before requiring
+        // the control to be hittable, and preserve the warning in diagnostics.
+        let alert = app.alerts.firstMatch
+        try waitForLocalAccountSetup("The local login control did not become available.", in: app) {
+            alert.exists || (signedOutReady() && signInButton.isHittable)
+        }
+        if alert.exists {
+            let warning = alert.staticTexts.matching(NSPredicate(
+                format: "label BEGINSWITH %@",
+                "You were signed out of Claw, but Lobsters could not confirm its webpage logout:"
+            )).firstMatch
+            guard signedOutReady(), alert.label == "Lobsters Error", warning.exists else {
+                throw LocalAccountSetupError(description: "Unexpected alert during local login setup.\n\(app.debugDescription)")
+            }
+            let diagnostic = XCTAttachment(string: alert.debugDescription)
+            diagnostic.name = "Completed sign-out webpage warning"
+            diagnostic.lifetime = .keepAlways
+            add(diagnostic)
+            let dismissButton = alert.buttons["OK"]
+            try waitForLocalAccountSetup("The sign-out warning could not be dismissed.", in: app, timeout: 15) {
+                dismissButton.exists && dismissButton.isEnabled && dismissButton.isHittable
+            }
+            dismissButton.tap()
+        }
+        try waitForLocalAccountSetup("The local login control did not become actionable.", in: app) {
+            !alert.exists && signedOutReady() && signInButton.isHittable
+        }
         signInButton.tap()
         let webView = app.webViews.firstMatch
         let usernameField = webView.descendants(matching: .textField)
