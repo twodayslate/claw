@@ -1230,7 +1230,11 @@ class clawUITests: XCTestCase {
         XCTAssertTrue(commentsError.waitForExistence(timeout: 20))
         commentsError.buttons["Okay"].tap()
         let bookmark = app.buttons["story-save-errcmt"].firstMatch
-        waitForLabel("Save", on: bookmark)
+        // A story loaded before account restoration can have unknown bookmark
+        // state. Neither valid starting label should become a confirmed Unsave
+        // when this malformed fixture rejects both Save and Retry.
+        let unsavedLabels = ["Save", "Save / Unsave"]
+        waitForLabel(unsavedLabels, on: bookmark)
         bookmark.tap()
         let failure = app.alerts["Couldn’t Update Saved Stories"]
         XCTAssertTrue(failure.waitForExistence(timeout: 20))
@@ -1238,7 +1242,7 @@ class clawUITests: XCTestCase {
         failure.buttons["Retry"].tap()
         XCTAssertTrue(failure.waitForExistence(timeout: 20))
         failure.buttons["Cancel"].tap()
-        waitForLabel("Save", on: bookmark)
+        waitForLabel(unsavedLabels, on: bookmark)
     }
 
     func testStorySaveAndUnhideAfterAnotherClientChangesState() throws {
@@ -1414,7 +1418,9 @@ class clawUITests: XCTestCase {
             XCTFail("Save action did not become available")
         }
         reveal()
-        XCTAssertEqual(save.label, "Save")
+        // The server is unsaved; the native row may predate account restoration.
+        // The action must confirm Save from either known or unknown state.
+        waitForLabel(["Save", "Save / Unsave"], on: save)
         // Fail only native reads. Save still uses the real authenticated webpage.
         try setStoryActionSnapshotHeld(true, failRequests: true)
         save.tap()
@@ -3727,16 +3733,24 @@ class clawUITests: XCTestCase {
         on element: XCUIElement,
         timeout: TimeInterval = 20
     ) {
+        waitForLabel([label], on: element, timeout: timeout)
+    }
+
+    private func waitForLabel(
+        _ labels: [String],
+        on element: XCUIElement,
+        timeout: TimeInterval = 20
+    ) {
         // For vote controls, also wait for server confirmation to re-enable
         // the control before attempting the opposite vote.
         let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label == %@ AND enabled == true", label),
+            predicate: NSPredicate(format: "label IN %@ AND enabled == true", labels),
             object: element
         )
         XCTAssertEqual(
             XCTWaiter.wait(for: [expectation], timeout: timeout),
             .completed,
-            "Expected \(element.identifier) to become “\(label)” and be enabled."
+            "Expected \(element.identifier) to have one of \(labels) and be enabled."
         )
     }
 
