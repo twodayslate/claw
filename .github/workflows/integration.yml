@@ -148,7 +148,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Pin Xcode for this job
-        uses: twodayslate/apple-ci/actions/setup-xcode@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
+        uses: twodayslate/apple-ci/actions/setup-xcode@92a72a9b295fc6ecaf822122e3f4d404b280d1d2 # shared archive actions
         with:
           version: ${{ env.XCODE_VERSION }}
           metal: 'true'
