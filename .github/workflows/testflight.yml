@@ -59,7 +59,7 @@ jobs:
 
       - name: Generate TestFlight release notes
         id: release-notes
-        uses: twodayslate/apple-ci/actions/testflight-notes@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
+        uses: twodayslate/apple-ci/actions/testflight-notes@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
 
       - name: Save TestFlight release notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -71,41 +71,35 @@ jobs:
           overwrite: true
 
       - name: Pin Xcode for this job
-        uses: twodayslate/apple-ci/actions/setup-xcode@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
+        uses: twodayslate/apple-ci/actions/setup-xcode@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           version: ${{ env.XCODE_VERSION }}
           platforms: iOS
           metal: 'true'
 
-      - name: Import distribution certificate
-        uses: Apple-Actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7
-        with:
-          p12-file-base64: ${{ secrets.APPSTORE_CERTIFICATES_FILE_BASE64 }}
-          p12-password: ${{ secrets.APPSTORE_CERTIFICATES_PASSWORD }}
-
       - name: Download app provisioning profile
-        uses: Apple-Actions/download-provisioning-profiles@2126b5f86a0e2863cbf4d2d312112b22b943a594 # v6
+        id: app-profile
+        uses: twodayslate/apple-ci/actions/download-profiles@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           bundle-id: com.twodayslate.claw
-          profile-type: IOS_APP_STORE
           issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
           api-key-id: ${{ env.APPSTORE_API_KEY_ID }}
           api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
 
       - name: Download widget provisioning profile
-        uses: Apple-Actions/download-provisioning-profiles@2126b5f86a0e2863cbf4d2d312112b22b943a594 # v6
+        id: widget-profile
+        uses: twodayslate/apple-ci/actions/download-profiles@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           bundle-id: com.twodayslate.claw.hottest-widget
-          profile-type: IOS_APP_STORE
           issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
           api-key-id: ${{ env.APPSTORE_API_KEY_ID }}
           api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
 
       - name: Download action extension provisioning profile
-        uses: Apple-Actions/download-provisioning-profiles@2126b5f86a0e2863cbf4d2d312112b22b943a594 # v6
+        id: action-profile
+        uses: twodayslate/apple-ci/actions/download-profiles@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           bundle-id: com.twodayslate.claw.opener-action
-          profile-type: IOS_APP_STORE
           issuer-id: ${{ env.APPSTORE_ISSUER_ID }}
           api-key-id: ${{ env.APPSTORE_API_KEY_ID }}
           api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
@@ -125,28 +119,28 @@ jobs:
           ASC_ISSUER_ID: ${{ env.APPSTORE_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
           ASC_TIMEOUT: 4m
-        uses: twodayslate/apple-ci/actions/build-number@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
+        uses: twodayslate/apple-ci/actions/build-number@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           check-store: 'true'
 
       - name: Build signed IPA
         id: signed-build
-        uses: Apple-Actions/xcodebuild@082b0cef7dd252ee247a2b40358ba5cbe992fad7 # v1
+        uses: twodayslate/apple-ci/actions/archive-testflight@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           project: claw.xcodeproj
           scheme: claw
-          sdk: iphoneos
-          destination: generic/platform=iOS
-          action: archive
-          archive-path: .build/Archives/Claw.xcarchive
-          export-options-plist: Configuration/TestFlightExportOptions.plist
           build-number: ${{ steps.release.outputs.build_number }}
-          extra-arguments: -xcconfig Configuration/TestFlightSigning.xcconfig -skipMacroValidation
-          disable-automatic-package-resolution: "false"
-          output-formatter: ""
+          queue: 'false'
+          allow-dispatch: 'true'
+          certificates-base64: ${{ secrets.APPSTORE_CERTIFICATES_FILE_BASE64 }}
+          certificates-password: ${{ secrets.APPSTORE_CERTIFICATES_PASSWORD }}
+          profile-directories: |
+            ${{ steps.app-profile.outputs.directory }}
+            ${{ steps.widget-profile.outputs.directory }}
+            ${{ steps.action-profile.outputs.directory }}
 
       - name: Upload app to TestFlight
-        uses: twodayslate/apple-ci/actions/publish-testflight@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
+        uses: twodayslate/apple-ci/actions/publish-testflight@22d67e9cebb473dbb986c46b72fae18537884180 # shared archive actions
         with:
           allow-dispatch: 'true'
           app-path: ${{ steps.signed-build.outputs.ipa-path }}

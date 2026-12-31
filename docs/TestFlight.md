@@ -108,3 +108,7 @@ The actionlint exception is needed because version 1.7.12 predates GitHub's
 
 Archive/export validation does not run the app or contact Lobsters. Run any
 application or integration tests against the documented local Lobsters server.
+
+## Shared signing and archives
+
+The workflow stages each bundle’s profiles with `apple-ci/actions/download-profiles` and builds the signed IPA with `apple-ci/actions/archive-testflight`. Profile names, the team and target-specific signing settings stay in `Configuration/TestFlightExportOptions.plist` and `Configuration/TestFlightSigning.xcconfig`. The shared action validates profile contents and exported bundle versions, and removes its installed profiles and temporary signing keychain after export, failure or handled cancellation. This dedicated runner uses `queue: false`; the signing lock still covers the complete archive and cleanup.
