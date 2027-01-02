@@ -11,6 +11,7 @@ import WebKit
 import SwiftSoup
 import Security
 import SwiftUI
+import SimpleCommon
 @testable import claw
 
 class clawTests: XCTestCase {
@@ -159,26 +160,28 @@ class clawTests: XCTestCase {
 
     func testSettingsIconsFollowPrimaryAccentAppearance() {
         var environment = EnvironmentValues()
+        let surface = Color(uiColor: .secondarySystemGroupedBackground)
         environment.colorScheme = .light
-        XCTAssertEqual(SettingsColorContrast(background: Color(uiColor: .label), environment: environment).foreground, .white)
+        XCTAssertEqual(Color(uiColor: .label).contrastingForeground(over: surface, in: environment), .white)
         environment.colorScheme = .dark
-        XCTAssertEqual(SettingsColorContrast(background: Color(uiColor: .label), environment: environment).foreground, .black)
+        XCTAssertEqual(Color(uiColor: .label).contrastingForeground(over: surface, in: environment), .black)
         environment.colorScheme = .light
-        XCTAssertEqual(SettingsColorContrast(background: Color(uiColor: .label), environment: environment).foreground, .white)
+        XCTAssertEqual(Color(uiColor: .label).contrastingForeground(over: surface, in: environment), .white)
     }
 
     func testSettingsIconsContrastWithCustomAndTranslucentColors() {
         var environment = EnvironmentValues()
+        let surface = Color(uiColor: .secondarySystemGroupedBackground)
         for scheme in [ColorScheme.light, .dark] {
             environment.colorScheme = scheme
             for background in [Color.white, .yellow, Color(red: 0.95, green: 0.9, blue: 0.8)] {
-                XCTAssertEqual(SettingsColorContrast(background: background, environment: environment).foreground, .black)
+                XCTAssertEqual(background.contrastingForeground(over: surface, in: environment), .black)
             }
             for background in [Color.black, Color(uiColor: .lobsterRed), Color(red: 0.1, green: 0.2, blue: 0.3)] {
-                XCTAssertEqual(SettingsColorContrast(background: background, environment: environment).foreground, .white)
+                XCTAssertEqual(background.contrastingForeground(over: surface, in: environment), .white)
             }
             XCTAssertEqual(
-                SettingsColorContrast(background: .clear, environment: environment).foreground,
+                Color.clear.contrastingForeground(over: surface, in: environment),
                 scheme == .dark ? .white : .black
             )
         }
@@ -186,15 +189,16 @@ class clawTests: XCTestCase {
 
     func testReaderSwitchMaintainsContrastAgainstWhiteThumb() {
         var environment = EnvironmentValues()
+        let surface = Color(uiColor: .secondarySystemGroupedBackground)
         for scheme in [ColorScheme.light, .dark] {
             environment.colorScheme = scheme
             for accent in [Color(uiColor: .label), .white, .yellow, Color(uiColor: .lobsterRed), .white.opacity(0.5)] {
-                let tint = SettingsColorContrast(background: accent, environment: environment).switchTint.resolve(in: environment)
+                let tint = accent.contrasting(against: .white, over: surface, in: environment).resolve(in: environment)
                 let luminance = 0.2126 * tint.linearRed + 0.7152 * tint.linearGreen + 0.0722 * tint.linearBlue
                 XCTAssertGreaterThanOrEqual(1.05 / (luminance + 0.05), 3 - 0.001)
             }
             let red = Color(uiColor: .lobsterRed)
-            let tint = SettingsColorContrast(background: red, environment: environment).switchTint.resolve(in: environment)
+            let tint = red.contrasting(against: .white, over: surface, in: environment).resolve(in: environment)
             XCTAssertEqual(tint.red, red.resolve(in: environment).red, accuracy: 0.001)
             XCTAssertEqual(tint.green, red.resolve(in: environment).green, accuracy: 0.001)
             XCTAssertEqual(tint.blue, red.resolve(in: environment).blue, accuracy: 0.001)
