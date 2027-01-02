@@ -107,7 +107,11 @@ struct SettingsView: View {
                     Toggle(isOn: $bindableSettings.readerModeEnabled, label: {
                         SettingsIconLabel(background: settings.accentColor, systemImage: "textformat.size", text: "Reader Mode")
                     })
-                    .tint(SettingsColorContrast(background: settings.accentColor, environment: environment).switchTint)
+                    .tint(settings.accentColor.contrasting(
+                        against: .white,
+                        over: Color(uiColor: .secondarySystemGroupedBackground),
+                        in: environment
+                    ))
                 }
             } header: {
                 Text("Browsing").font(style: .footnote)
