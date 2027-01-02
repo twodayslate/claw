@@ -39,7 +39,7 @@ jobs:
       should_test: ${{ steps.decision.outputs.should_test }}
       matrix: ${{ steps.upstream.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Resolve current Lobsters revision
         id: upstream
         env:
@@ -109,7 +109,7 @@ jobs:
           echo "RESULTS_DIRECTORY=$results_dir" >> "$GITHUB_ENV"
 
       - name: Checkout Claw
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           ref: ${{ matrix.ref }}
@@ -117,7 +117,7 @@ jobs:
       # Keep the fixture contract from the workflow revision when testing an
       # older app checkout. Never overwrite that checkout's parser or tests.
       - name: Checkout compatibility harness
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           path: .ci/harness
@@ -126,7 +126,7 @@ jobs:
             .github
 
       - name: Checkout resolved Lobsters revision
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           repository: lobsters/lobsters
@@ -181,7 +181,7 @@ jobs:
         run: brew install vips
 
       - name: Install Lobsters Ruby and dependencies
-        uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e # v1
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
         timeout-minutes: 20
         with:
           working-directory: ${{ env.LOBSTERS_DIRECTORY }}
