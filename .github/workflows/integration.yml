@@ -342,10 +342,12 @@ jobs:
             sleep 5
           done
 
-      - name: Run unit, integration, and UI tests
+      - name: ${{ matrix.name == 'development' && 'Run unit, integration, and UI tests' || 'Run released-app unit and integration tests' }}
         # Leave time to upload diagnostics and clean up before the job limit.
         timeout-minutes: 100
         shell: bash
+        env:
+          TEST_BASELINE: ${{ matrix.name }}
         run: |
           simulator_id='${{ steps.simulator.outputs.sim-udid }}'
           # Keep Puma and its cleanup in the test step. Do not use the upstream
@@ -398,10 +400,17 @@ jobs:
             done
           ) &
           storekit_monitor_pid=$!
+          # Release compatibility covers parsing, login, and authenticated
+          # webpage actions in clawTests. Keep UI layout and performance checks
+          # on development so historical UI assertions cannot block this check.
+          test_targets=(clawTests)
+          if [[ "$TEST_BASELINE" == development ]]; then
+            test_targets+=(clawUITests)
+          fi
           # Retry only failed tests. Relaunching each repetition replays the
           # entire target, including every passing UI test, after one failure.
           # Finish the unit/integration target before starting the UI target.
-          for test_target in clawTests clawUITests; do
+          for test_target in "${test_targets[@]}"; do
             xcodebuild \
               -project claw.xcodeproj \
               -scheme claw \
