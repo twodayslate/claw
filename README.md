@@ -272,8 +272,8 @@ buttons against the actual local server vote and score, then restores the origin
 ### Nightly compatibility tests
 
 The Build and Integration Test workflow checks `lobsters/lobsters` nightly at
-07:17 UTC (02:17 EST / 03:17 EDT). It runs the full unit, integration, and UI
-suite against the resolved upstream commit in an isolated local Docker server.
+07:17 UTC (02:17 EST / 03:17 EDT). Development runs the full unit, integration,
+and UI suite against the resolved upstream commit in an isolated local server.
 No test requests go to the production website.
 
 Scheduled runs skip Claw/Lobsters revision pairs that have already passed.
@@ -313,12 +313,17 @@ loopback URL. The existing UI tests also need the vote/profile fixtures created
 by the integration workflow.
 
 Scheduled and manual workflow runs test both development and the recent release
-baseline pinned in `.github/released-claw-ref`. The initial baseline is PR #68,
-version 27.1.0 build 37. Update that full commit SHA when shipping a release;
+baseline pinned in `.github/released-claw-ref`. The baseline is App Store version
+27.3.3 build 1014, built from PR #160 (`82e920843263b96af98f47e99a25dd48454d689d`).
+Update that full commit SHA and this version/build record when shipping a release;
 GitHub's old release tags do not track current App Store builds. Each matrix leg
 uses its own disposable server and retains separate failure diagnostics. Both
 legs must pass before a scheduled revision combination is cached as successful.
 Push/PR checks run development only and cannot satisfy the combined nightly cache.
+The release leg runs `clawTests`, including live parser, login, session, and
+authenticated webpage action coverage against the local server. UI layout,
+animation, navigation, and launch-performance checks run only on development;
+the released app's source and tests are not overwritten by the current harness.
 The integration suite runs on GitHub's hosted `xcode-27` Macs. Each job
 installs the Ruby version and gems pinned by the selected Lobsters commit,
 prepares fresh SQLite databases, and starts Puma on an unused loopback port.
