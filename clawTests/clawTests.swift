@@ -15,6 +15,49 @@ import SwiftUI
 
 class clawTests: XCTestCase {
 
+    #if DEBUG
+    func testUITestInitialTabAllowsLaterSelectionChanges() throws {
+        let name = "claw.tests.initial-tab.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let originalArguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer {
+            defaults.setVolatileDomain(originalArguments, forName: UserDefaults.argumentDomain)
+            defaults.removePersistentDomain(forName: name)
+        }
+        defaults.setVolatileDomain([
+            "contentViewSelection": "Hottest",
+            "tabBarMinimizePreference": "never"
+        ], forName: UserDefaults.argumentDomain)
+
+        UITestLaunchConfiguration.seedInitialTab(arguments: ["--claw-ui-testing"], defaults: defaults)
+        XCTAssertEqual(defaults.string(forKey: "contentViewSelection"), "Hottest")
+        XCTAssertEqual(defaults.persistentDomain(forName: name)?["contentViewSelection"] as? String, "Hottest")
+        XCTAssertNil(defaults.volatileDomain(forName: UserDefaults.argumentDomain)["contentViewSelection"])
+        XCTAssertEqual(defaults.string(forKey: "tabBarMinimizePreference"), "never")
+
+        defaults.set("Settings", forKey: "contentViewSelection")
+        XCTAssertEqual(defaults.string(forKey: "contentViewSelection"), "Settings",
+                       "Refreshing the tab preference must preserve the user's current selection")
+    }
+
+    func testNormalLaunchKeepsArgumentDefaults() throws {
+        let name = "claw.tests.initial-tab.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let originalArguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer {
+            defaults.setVolatileDomain(originalArguments, forName: UserDefaults.argumentDomain)
+            defaults.removePersistentDomain(forName: name)
+        }
+        let launchDefaults = ["contentViewSelection": "Hottest"]
+        defaults.setVolatileDomain(launchDefaults, forName: UserDefaults.argumentDomain)
+        defaults.set("Settings", forKey: "contentViewSelection")
+
+        UITestLaunchConfiguration.seedInitialTab(arguments: [], defaults: defaults)
+        XCTAssertEqual(defaults.string(forKey: "contentViewSelection"), "Hottest")
+        XCTAssertEqual(defaults.persistentDomain(forName: name)?["contentViewSelection"] as? String, "Settings")
+    }
+    #endif
+
     @MainActor
     func testSwipePreferencesPersistAndKeepStoriesSeparateFromComments() throws {
         let name = "claw.tests.swipes.\(UUID().uuidString)"
