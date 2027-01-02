@@ -1,6 +1,35 @@
 import UIKit
 
+#if DEBUG
+enum UITestLaunchConfiguration {
+    static func seedInitialTab(
+        arguments: [String] = ProcessInfo.processInfo.arguments,
+        defaults: UserDefaults = .standard
+    ) {
+        guard arguments.contains("--claw-ui-testing") else { return }
+        let key = "contentViewSelection"
+        var launchDefaults = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        guard let initialTab = launchDefaults[key] as? String,
+              TabSelection(rawValue: initialTab) != nil else { return }
+
+        // A launch argument outranks persisted defaults for the entire process.
+        // Consume this initial value so an AppStorage refresh cannot undo a
+        // later tab selection while a discussion or profile is open.
+        launchDefaults.removeValue(forKey: key)
+        defaults.setVolatileDomain(launchDefaults, forName: UserDefaults.argumentDomain)
+        defaults.set(initialTab, forKey: key)
+    }
+}
+#endif
+
 final class ClawAppDelegate: NSObject, UIApplicationDelegate {
+    override init() {
+        super.init()
+        #if DEBUG
+        UITestLaunchConfiguration.seedInitialTab()
+        #endif
+    }
+
     func application(
         _ application: UIApplication,
         configurationForConnecting connectingSceneSession: UISceneSession,
